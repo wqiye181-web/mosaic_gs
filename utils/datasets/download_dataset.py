@@ -10,47 +10,17 @@ import tyro
 
 # dataset names
 dataset_names = Literal[
-    "mipnerf360",
-    "mipnerf360_extra",
-    "bilarf_data",
-    "zipnerf",
-    "zipnerf_undistorted",
     "hypernerf",
 ]
 
 # dataset urls
 urls = {
-    "mipnerf360": "http://storage.googleapis.com/gresearch/refraw360/360_v2.zip",
-    "mipnerf360_extra": "https://storage.googleapis.com/gresearch/refraw360/360_extra_scenes.zip",
-    "bilarf_data": "https://huggingface.co/datasets/Yuehao/bilarf_data/resolve/main/bilarf_data.zip",
-    "zipnerf": [
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf/berlin.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf/london.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf/nyc.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf/alameda.zip",
-    ],
-    "zipnerf_undistorted": [
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf-undistorted/berlin.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf-undistorted/london.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf-undistorted/nyc.zip",
-        "https://storage.googleapis.com/gresearch/refraw360/zipnerf-undistorted/alameda.zip",
-    ],
     "hypernerf": [
         "https://github.com/google/hypernerf/releases/download/v0.1/vrig_3dprinter.zip",
         "https://github.com/google/hypernerf/releases/download/v0.1/vrig_broom.zip",
         "https://github.com/google/hypernerf/releases/download/v0.1/vrig_chicken.zip",
         "https://github.com/google/hypernerf/releases/download/v0.1/vrig_peel-banana.zip",
     ]
-}
-
-# rename maps
-dataset_rename_map = {
-    "mipnerf360": "360_v2",
-    "mipnerf360_extra": "360_v2",
-    "bilarf_data": "bilarf",
-    "zipnerf": "zipnerf",
-    "zipnerf_undistorted": "zipnerf_undistorted",
-    "hypernerf": "hypernerf",
 }
 
 
@@ -67,13 +37,13 @@ class DownloadData:
         if isinstance(urls[dataset], list):
             for url in urls[dataset]:
                 url_file_name = Path(url).name
-                extract_path = self.save_dir / dataset_rename_map[dataset]
+                extract_path = self.save_dir / dataset
                 download_path = extract_path / url_file_name
                 download_and_extract(url, download_path, extract_path)
         else:
             url = urls[dataset]
             url_file_name = Path(url).name
-            extract_path = self.save_dir / dataset_rename_map[dataset]
+            extract_path = self.save_dir / dataset
             download_path = extract_path / url_file_name
             download_and_extract(url, download_path, extract_path)
 

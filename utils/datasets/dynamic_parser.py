@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import json
+import sys
 from typing import Any, Dict
 
 import imageio.v2 as imageio
@@ -15,6 +16,7 @@ class ImageData:
     cam2world: np.ndarray
     intrinsic_K: np.ndarray
     image_size: tuple[int, int]
+    time_id: int 
 
 class Parser:
     """COLMAP parser."""
@@ -40,12 +42,16 @@ class Parser:
         with open(data_dir / "scene.json") as file:
             scene_info = json.load(file)
 
+        with open(data_dir / "metadata.json") as file:
+            metadata = json.load(file)
+
         self.points = np.load(data_dir / "points.npy")
         self.bounds = np.array([0.01, 1.0])
         self.scene_scale = scene_info["scale"]
         self.img_info_by_id: dict[str, ImageData] = {}
         self.train_ids = dataset_info_file["train_ids"]
         self.val_ids = dataset_info_file["val_ids"]
+        self.time_max, self.time_min = 0, sys.maxsize
 
         bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
         for item_id in dataset_info_file["ids"]:
@@ -63,12 +69,16 @@ class Parser:
             K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
             K[:2, :] /= factor
 
+            time_id = metadata[item_id]["time_id"]
+            self.time_max = max(self.time_max, time_id)
+            self.time_min = min(self.time_min, time_id)
             image_size = camera_info_file["image_size"][1] // factor, camera_info_file["image_size"][0] // factor
             self.img_info_by_id[item_id] = ImageData(
                 world2cam=w2c,
                 cam2world=np.linalg.inv(w2c),
                 intrinsic_K=K,
                 image_size=image_size,
+                time_id=time_id,
             )
         print(f"Parsed camera info for {len(self.img_info_by_id)} images")
 
@@ -106,11 +116,13 @@ class Dataset:
         image_id = self.image_ids[item]
         image = imageio.imread(self.parser.image_dir / (image_id + ".png"))[..., :3]
         image_info = self.parser.img_info_by_id[image_id]
+        ms_per_frame = 1.0 / 5
 
         data = {
             "K": torch.from_numpy(image_info.intrinsic_K.copy()).float(),
             "camtoworld": torch.from_numpy(image_info.cam2world).float(),
             "image": torch.from_numpy(image).float(),
+            "time": image_info.time_id * ms_per_frame / (self.parser.time_max * ms_per_frame - self.parser.time_min * ms_per_frame),
             "image_id": item,  # the index of the image in the dataset
         }
         return data
