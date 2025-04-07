@@ -53,7 +53,7 @@ class Config:
     # Path to the Mip-NeRF 360 dataset
     data_dir: str = "data/360_v2/bonsai"
     # Downsample factor for the dataset
-    data_factor: int = 8
+    data_factor: int = 4
     # Directory to save results
     result_dir: str = "results/bonsai"
     # Every N images there is a test image

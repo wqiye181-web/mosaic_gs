@@ -31,8 +31,9 @@ from utils.datasets.traj import (
 )
 from utils.utils import knn, rgb_to_sh, set_random_seed
 from utils.optim_config import Config
-from utils.time_viewer import TimeViewer
-from experiments.gauss_flow.dual_deform_model import get_polynomial_fitting_deformation, get_dddm_params
+from utils.time_viewer import TimeViewer, CameraState
+from experiments.gauss_flow.dual_deform_model import get_polyfourier_fitting_deformation, get_dddm_params
+from sklearn.neighbors import NearestNeighbors
 
 
 def create_splats_with_optimizers(
@@ -82,10 +83,12 @@ def create_splats_with_optimizers(
     ] + get_dddm_params(num_points=N)
 
     # color is SH coefficients.
-    colors = torch.zeros((N, (sh_degree + 1) ** 2, 3))  # [N, K, 3]
-    colors[:, 0, :] = rgb_to_sh(rgbs)
-    params.append(("sh0", torch.nn.Parameter(colors[:, :1, :]), 2.5e-3))
-    params.append(("shN", torch.nn.Parameter(colors[:, 1:, :]), 2.5e-3 / 20))
+    # colors = torch.zeros((N, (sh_degree + 1) ** 2, 3))  # [N, K, 3]
+    # colors[:, 0, :] = rgb_to_sh(rgbs)
+    # params.append(("sh0", torch.nn.Parameter(colors[:, :1, :]), 2.5e-3))
+    # params.append(("shN", torch.nn.Parameter(colors[:, 1:, :]), 2.5e-3 / 20))
+
+    params.append(("rgbs", torch.nn.Parameter(rgbs), 2.5e-3))
 
     splats = torch.nn.ParameterDict({n: v for n, v, _ in params}).to(device)
     # Scale learning rate based on batch size, reference:
@@ -162,6 +165,9 @@ class Runner:
 
         # Densification Strategy
         self.cfg.strategy.check_sanity(self.splats, self.optimizers)
+        self._knn = NearestNeighbors(n_neighbors=5, algorithm='auto')  # +1 to include self
+        self._knn.fit(self.splats["means"].detach().cpu().numpy())
+        self.knn_indices = self._knn.kneighbors(self.splats["means"].detach().cpu().numpy(), return_distance=False)[:, 1:]  # [N, 4]
 
         if isinstance(self.cfg.strategy, DefaultStrategy):
             self.strategy_state = self.cfg.strategy.initialize_state(
@@ -211,7 +217,7 @@ class Runner:
         width: int,
         height: int,
         time_t: float,
-        should_deform: bool = True,
+        densification_end: bool = False,
         **kwargs,
     ) -> Tuple[Tensor, Tensor, Dict]:
         means = self.splats["means"]  # [N, 3]
@@ -219,24 +225,42 @@ class Runner:
         scales = torch.exp(self.splats["scales"])  # [N, 3]
         opacities = torch.sigmoid(self.splats["opacities"])  # [N,]
 
-        colors = torch.cat([self.splats["sh0"], self.splats["shN"]], 1)  # [N, K, 3]
+        # colors = torch.cat([self.splats["sh0"], self.splats["shN"]], 1)  # [N, K, 3]
+        colors = self.splats["rgbs"]  # [N, 3]
         additional_loss = 0
-        if should_deform:
+        if True:
             ms_per_frame = 1.0 / 5
             eps = 0.1 * ms_per_frame / (163 * ms_per_frame)
-            mean_deform = get_polynomial_fitting_deformation(
-                self.splats["mean_deform"], time_t, self.device
+            mean_deform = get_polyfourier_fitting_deformation(
+                self.splats["mean_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t, self.device
             )
             means = means + mean_deform
-            quat_deform = get_polynomial_fitting_deformation(
-                self.splats["quat_deform"], time_t, self.device
+            quat_deform = get_polyfourier_fitting_deformation(
+                self.splats["quat_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t, self.device
             )
             quats = quats + quat_deform
-            additional_loss = 0.5 * F.l1_loss(mean_deform,  get_polynomial_fitting_deformation(
-                self.splats["mean_deform"], time_t + eps, self.device
-            )) + 0.5 * F.l1_loss(quat_deform, get_polynomial_fitting_deformation(
-                self.splats["quat_deform"], time_t + eps, self.device
+            color_deform = get_polyfourier_fitting_deformation(
+                self.splats["rgbs_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t, self.device
+            )
+            colors = colors + color_deform
+
+            additional_loss = torch.norm(mean_deform - get_polyfourier_fitting_deformation(
+                self.splats["mean_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t + eps, self.device
+            )) + torch.norm(quat_deform - get_polyfourier_fitting_deformation(
+                self.splats["quat_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t + eps, self.device
+            )) + torch.norm(color_deform - get_polyfourier_fitting_deformation(
+                self.splats["rgbs_deform"], self.splats["lambda_s"], self.splats["lambda_b"], time_t + eps, self.device
             ))
+            def knn_loss(knn_indices):
+                return ((mean_deform[knn_indices] - mean_deform.unsqueeze(1)) ** 2).mean() + ((quat_deform[knn_indices] - quat_deform.unsqueeze(1)) ** 2).mean() + ((color_deform[knn_indices] - color_deform.unsqueeze(1)) ** 2).mean()
+
+            if densification_end:
+                additional_loss += knn_loss(self.knn_indices)
+                additional_loss /= 6
+            else:
+                additional_loss /= 3
+
+        colors = torch.sigmoid(colors)  # [N, 3]
 
         render_colors, render_alphas, info = rasterization(
             means=means,
@@ -281,10 +305,19 @@ class Runner:
                 self.optimizers["means"], gamma=0.01 ** (1.0 / max_steps)
             ),
             torch.optim.lr_scheduler.ExponentialLR(
-                self.optimizers["mean_deform"], gamma=0.01 ** (1.0 / max_steps)
+                self.optimizers["mean_deform"], gamma=1.0 - 1e-8
             ),
             torch.optim.lr_scheduler.ExponentialLR(
-                self.optimizers["quat_deform"], gamma=0.01 ** (1.0 / max_steps)
+                self.optimizers["quat_deform"], gamma=1.0 - 1e-8
+            ),
+            torch.optim.lr_scheduler.ExponentialLR(
+                self.optimizers["rgbs_deform"], gamma=1.0 - 1e-8
+            ),
+            torch.optim.lr_scheduler.ExponentialLR(
+                self.optimizers["lambda_s"], gamma=1.0 - 1e-8
+            ),        
+            torch.optim.lr_scheduler.ExponentialLR(
+                self.optimizers["lambda_b"], gamma=1.0 - 1e-8
             ),
         ]
 
@@ -333,8 +366,9 @@ class Runner:
                 width=width,
                 height=height,
                 time_t=time_t,
-                should_deform=True,
-                sh_degree=sh_degree_to_use,
+                densification_end=step>=cfg.strategy.refine_stop_iter,
+                # densification_end=True,
+                sh_degree=None,
                 near_plane=cfg.near_plane,
                 far_plane=cfg.far_plane,
                 render_mode="RGB",
@@ -363,6 +397,9 @@ class Runner:
 
             desc = f"loss={loss.item():.3f}| " f"sh degree={sh_degree_to_use}| "
             pbar.set_description(desc)
+
+            self._knn.fit(self.splats["means"].detach().cpu().numpy())
+            self.knn_indices = self._knn.kneighbors(self.splats["means"].detach().cpu().numpy(), return_distance=False)[:, 1:]  # [N, 4]
 
             # save checkpoint before updating the model
             if step in [i - 1 for i in cfg.save_steps] or step == max_steps - 1:
@@ -459,7 +496,7 @@ class Runner:
                 width=width,
                 height=height,
                 time_t=data["time"][0],
-                sh_degree=cfg.sh_degree,
+                sh_degree=None,
                 near_plane=cfg.near_plane,
                 far_plane=cfg.far_plane,
             )  # [1, H, W, 3]
@@ -560,7 +597,7 @@ class Runner:
                 Ks=Ks,
                 width=width,
                 height=height,
-                sh_degree=cfg.sh_degree,
+                sh_degree=None,
                 near_plane=cfg.near_plane,
                 far_plane=cfg.far_plane,
                 render_mode="RGB",
@@ -596,7 +633,7 @@ class Runner:
 
     @torch.no_grad()
     def _viewer_render_fn(
-        self, camera_state: nerfview.CameraState, img_wh: Tuple[int, int], time_step: float = 0.0
+        self, camera_state: CameraState, img_wh: Tuple[int, int], time_step: float = 0.0
     ):
         """Callable function for the viewer."""
         W, H = img_wh
@@ -611,7 +648,7 @@ class Runner:
             width=W,
             height=H,
             time_t=time_step,  
-            sh_degree=self.cfg.sh_degree,  # active all SH degrees
+            sh_degree=None,  # active all SH degrees
             radius_clip=3.0,  # skip GSs that have small image radius (in pixels)
         )  # [1, H, W, 3]
         return render_colors[0].cpu().numpy()

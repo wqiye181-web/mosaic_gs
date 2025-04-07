@@ -39,11 +39,11 @@ class Config:
     steps_scaler: float = 1.0
 
     # Number of training steps
-    max_steps: int = 15_000
+    max_steps: int = 20_000
     # Steps to evaluate the model
-    eval_steps: List[int] = field(default_factory=lambda: [7_000, 15_000])
+    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 15_000, 20_000])
     # Steps to save the model
-    save_steps: List[int] = field(default_factory=lambda: [7_000, 15_000])
+    save_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 15_000, 20_000])
     # Whether to disable video generation during training and evaluation
     disable_video: bool = False
 
@@ -74,7 +74,7 @@ class Config:
         default_factory=DefaultStrategy
     )
     # Use packed mode for rasterization, this leads to less memory usage but slightly slower.
-    packed: bool = True
+    packed: bool = False
     # Use sparse gradients for optimization. (experimental)
     sparse_grad: bool = False
 
@@ -94,8 +94,8 @@ class Config:
         strategy = self.strategy
         if isinstance(strategy, DefaultStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
-            strategy.refine_stop_iter = int(strategy.refine_stop_iter * factor)
-            strategy.reset_every = int(strategy.reset_every * factor)
+            strategy.refine_stop_iter = int(3_000 * factor)
+            strategy.reset_every = int(2_000 * factor)
             strategy.refine_every = int(strategy.refine_every * factor)
         elif isinstance(strategy, MCMCStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)

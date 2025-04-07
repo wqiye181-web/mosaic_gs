@@ -47,13 +47,13 @@ class Parser:
 
         self.points = np.load(data_dir / "points.npy")
         self.bounds = np.array([0.01, 1.0])
-        self.scene_scale = scene_info["scale"]
         self.img_info_by_id: dict[str, ImageData] = {}
         self.train_ids = dataset_info_file["train_ids"]
         self.val_ids = dataset_info_file["val_ids"]
         self.time_max, self.time_min = 0, sys.maxsize
 
         bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
+        camera_locations = []
         for item_id in dataset_info_file["ids"]:
             with open(camera_dir / f"{item_id}.json") as file:
                 camera_info_file = json.load(file)
@@ -73,13 +73,16 @@ class Parser:
             self.time_max = max(self.time_max, time_id)
             self.time_min = min(self.time_min, time_id)
             image_size = camera_info_file["image_size"][1] // factor, camera_info_file["image_size"][0] // factor
+            cam2world = np.linalg.inv(w2c)
             self.img_info_by_id[item_id] = ImageData(
                 world2cam=w2c,
-                cam2world=np.linalg.inv(w2c),
+                cam2world=cam2world,
                 intrinsic_K=K,
                 image_size=image_size,
                 time_id=time_id,
             )
+            camera_locations.append(cam2world[:3, 3])
+        self.scene_scale = np.max(np.linalg.norm(camera_locations - np.mean(camera_locations, axis=0), axis=1))
         print(f"Parsed camera info for {len(self.img_info_by_id)} images")
 
     def get_all_cam2worlds(self) -> np.ndarray:
