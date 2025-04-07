@@ -12,16 +12,15 @@ import time
 from typing import Tuple
 
 import imageio
-import nerfview
 import numpy as np
 import torch
 import torch.nn.functional as F
 import tqdm
-import viser
 
 from gsplat._helper import load_test_data
 from gsplat.distributed import cli
 from gsplat.rendering import rasterization
+from utils.time_viewer import TimeViewer, CameraState
 from experiments.gauss_flow.dual_deform_model import get_polynomial_fitting_deformation
 
 
@@ -129,42 +128,11 @@ def main(local_rank: int, world_rank, world_size: int, args):
         quat_deform = torch.cat(quat_deform, dim=0) 
         sh_degree = int(math.sqrt(colors.shape[-2]) - 1)
 
-        # # crop
-        # aabb = torch.tensor((-1.0, -1.0, -1.0, 1.0, 1.0, 0.7), device=device)
-        # edges = aabb[3:] - aabb[:3]
-        # sel = ((means >= aabb[:3]) & (means <= aabb[3:])).all(dim=-1)
-        # sel = torch.where(sel)[0]
-        # means, quats, scales, colors, opacities = (
-        #     means[sel],
-        #     quats[sel],
-        #     scales[sel],
-        #     colors[sel],
-        #     opacities[sel],
-        # )
-
-        # # repeat the scene into a grid (to mimic a large-scale setting)
-        # repeats = args.scene_grid
-        # gridx, gridy = torch.meshgrid(
-        #     [
-        #         torch.arange(-(repeats // 2), repeats // 2 + 1, device=device),
-        #         torch.arange(-(repeats // 2), repeats // 2 + 1, device=device),
-        #     ],
-        #     indexing="ij",
-        # )
-        # grid = torch.stack([gridx, gridy, torch.zeros_like(gridx)], dim=-1).reshape(
-        #     -1, 3
-        # )
-        # means = means[None, :, :] + grid[:, None, :] * edges[None, None, :]
-        # means = means.reshape(-1, 3)
-        # quats = quats.repeat(repeats**2, 1)
-        # scales = scales.repeat(repeats**2, 1)
-        # colors = colors.repeat(repeats**2, 1, 1)
-        # opacities = opacities.repeat(repeats**2)
         print("Number of Gaussians:", len(means))
 
     # register and open viewer
     @torch.no_grad()
-    def viewer_render_fn(camera_state: nerfview.CameraState, img_wh: Tuple[int, int], time_step: float = 0.0):
+    def viewer_render_fn(camera_state: CameraState, img_wh: Tuple[int, int], time_step: float = 0.0):
         width, height = img_wh
         c2w = camera_state.c2w
         K = camera_state.get_K(img_wh)
@@ -188,7 +156,7 @@ def main(local_rank: int, world_rank, world_size: int, args):
             quat_deform, time_step
         )
 
-        render_colors, render_alphas, meta = rasterization_fn(
+        render_colors, _, _ = rasterization_fn(
             deformed_means,  # [N, 3]
             deformed_quats,  # [N, 4]
             scales,  # [N, 3]
@@ -206,9 +174,8 @@ def main(local_rank: int, world_rank, world_size: int, args):
         render_rgbs = render_colors[0, ..., 0:3].cpu().numpy()
         return render_rgbs
 
-    server = viser.ViserServer(port=args.port, verbose=False)
-    _ = nerfview.Viewer(
-        server=server,
+    _ = TimeViewer(
+        port=args.port,
         render_fn=viewer_render_fn,
         mode="rendering",
     )
@@ -242,11 +209,3 @@ if __name__ == "__main__":
 
     cli(main, args, verbose=True)
 
-# line 136 Viewer
-# self.time_slider = self.server.gui.add_slider(
-#             "Time", min=0.0, max=1.0, step=0.01, initial_value=0.0
-#         )
-#         self.time_slider.on_update(self.rerender)
-
-# Line 144 Renderer
-# rendered = self.viewer.render_fn(task.camera_state, img_wh, self.viewer.time_slider.value)

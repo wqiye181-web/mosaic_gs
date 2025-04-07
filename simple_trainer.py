@@ -6,13 +6,11 @@ from collections import defaultdict
 from typing import Dict, Tuple
 
 import imageio
-import nerfview
 import numpy as np
 import torch
 import torch.nn.functional as F
 import tqdm
 import tyro
-import viser
 import yaml
 from fused_ssim import fused_ssim
 from torch import Tensor
@@ -33,6 +31,7 @@ from utils.datasets.traj import (
 )
 from utils.utils import knn, rgb_to_sh, set_random_seed
 from utils.optim_config import Config
+from utils.time_viewer import TimeViewer
 from experiments.gauss_flow.dual_deform_model import get_polynomial_fitting_deformation, get_dddm_params
 
 
@@ -199,9 +198,8 @@ class Runner:
 
         # Viewer
         if not self.cfg.disable_viewer:
-            self.server = viser.ViserServer(port=cfg.port, verbose=False)
-            self.viewer = nerfview.Viewer(
-                server=self.server,
+            self.viewer = TimeViewer(
+                port=cfg.port,
                 render_fn=self._viewer_render_fn,
                 mode="training",
             )
