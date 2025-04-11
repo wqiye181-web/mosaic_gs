@@ -114,8 +114,10 @@ def main(local_rank: int, world_rank, world_size: int, args):
             quats.append(F.normalize(ckpt["quats"], p=2, dim=-1))
             scales.append(torch.exp(ckpt["scales"]))
             opacities.append(torch.sigmoid(ckpt["opacities"]))
-            rgbs.append(ckpt["rgbs"])
-            rgbs_deform.append(ckpt["rgbs_deform"])
+            sh0.append(ckpt["sh0"])
+            shN.append(ckpt["shN"])
+            # rgbs.append(ckpt["rgbs"])
+            # rgbs_deform.append(ckpt["rgbs_deform"])
             mean_deform.append(ckpt["mean_deform"])
             quat_deform.append(ckpt["quat_deform"])
             lambda_s.append(ckpt["lambda_s"])
@@ -124,13 +126,14 @@ def main(local_rank: int, world_rank, world_size: int, args):
         quats = torch.cat(quats, dim=0)
         scales = torch.cat(scales, dim=0)
         opacities = torch.cat(opacities, dim=0)
-        # sh0 = torch.cat(sh0, dim=0)
-        # shN = torch.cat(shN, dim=0)
-        rgbs = torch.cat(rgbs, dim=0)
-        rgbs_deform = torch.cat(rgbs_deform, dim=0)
+        sh0 = torch.cat(sh0, dim=0)
+        shN = torch.cat(shN, dim=0)
+        colors = torch.cat([sh0, shN], dim=-2) 
+        sh_degree = int(math.sqrt(colors.shape[-2]) - 1)
+        # rgbs = torch.cat(rgbs, dim=0)
+        # rgbs_deform = torch.cat(rgbs_deform, dim=0)
         mean_deform = torch.cat(mean_deform, dim=0)
-        quat_deform = torch.cat(quat_deform, dim=0) 
-        # sh_degree = int(math.sqrt(colors.shape[-2]) - 1)
+        quat_deform = torch.cat(quat_deform, dim=0)
         lambda_s = torch.cat(lambda_s, dim=0)
         lambda_b = torch.cat(lambda_b, dim=0) 
 
@@ -158,24 +161,24 @@ def main(local_rank: int, world_rank, world_size: int, args):
         deformed_means = means + get_polyfourier_fitting_deformation(
             mean_deform, lambda_s, lambda_b, time_step
         )
-        deformed_quats = quats + get_polyfourier_fitting_deformation(
+        deformed_quats = torch.nn.functional.normalize(quats + get_polyfourier_fitting_deformation(
             quat_deform, lambda_s, lambda_b, time_step
-        )
-        deformed_rgbs = torch.sigmoid(rgbs + get_polyfourier_fitting_deformation(
-            rgbs_deform, lambda_s, lambda_b, time_step
         ))
+        # deformed_rgbs = torch.sigmoid(rgbs + get_polyfourier_fitting_deformation(
+        #     rgbs_deform, lambda_s, lambda_b, time_step
+        # ))
 
         render_colors, _, _ = rasterization_fn(
             deformed_means,  # [N, 3]
             deformed_quats,  # [N, 4]
             scales,  # [N, 3]
             opacities,  # [N]
-            deformed_rgbs,  # [N, S, 3]
+            colors,  # [N, S, 3]
             viewmat[None],  # [1, 4, 4]
             K[None],  # [1, 3, 3]
             width,
             height,
-            sh_degree=None,
+            sh_degree=sh_degree,
             render_mode="RGB",
             # this is to speedup large-scale rendering by skipping far-away Gaussians.
             radius_clip=3,

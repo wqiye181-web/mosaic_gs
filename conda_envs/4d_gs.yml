@@ -1,0 +1,11 @@
+name: 4d_gs
+channels:
+  - nvidia
+  - pytorch
+  - defaults
+dependencies:
+  - python=3.7
+  - numpy
+  - pytorch==1.13.1+cu116
+  - pip
+

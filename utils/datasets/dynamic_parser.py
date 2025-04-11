@@ -119,13 +119,12 @@ class Dataset:
         image_id = self.image_ids[item]
         image = imageio.imread(self.parser.image_dir / (image_id + ".png"))[..., :3]
         image_info = self.parser.img_info_by_id[image_id]
-        ms_per_frame = 1.0 / 5
 
         data = {
             "K": torch.from_numpy(image_info.intrinsic_K.copy()).float(),
             "camtoworld": torch.from_numpy(image_info.cam2world).float(),
             "image": torch.from_numpy(image).float(),
-            "time": image_info.time_id * ms_per_frame / (self.parser.time_max * ms_per_frame - self.parser.time_min * ms_per_frame),
+            "time": image_info.time_id / (self.parser.time_max - self.parser.time_min),
             "image_id": item,  # the index of the image in the dataset
         }
         return data

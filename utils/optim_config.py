@@ -39,11 +39,11 @@ class Config:
     steps_scaler: float = 1.0
 
     # Number of training steps
-    max_steps: int = 20_000
+    max_steps: int = 30_000
     # Steps to evaluate the model
-    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 15_000, 20_000])
+    eval_steps: List[int] = field(default_factory=lambda: [1_000, 5_000, 10_000, 20_000, 30_000])
     # Steps to save the model
-    save_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 15_000, 20_000])
+    save_steps: List[int] = field(default_factory=lambda: [5_000, 15_000, 30_000])
     # Whether to disable video generation during training and evaluation
     disable_video: bool = False
 
@@ -54,7 +54,7 @@ class Config:
     # Initial extent of GSs as a multiple of the camera extent. Ignored if using sfm
     init_extent: float = 3.0
     # Degree of spherical harmonics
-    sh_degree: int = 3
+    sh_degree: int = 0
     # Turn on another SH degree every this steps
     sh_degree_interval: int = 1000
     # Initial opacity of GS
@@ -94,8 +94,8 @@ class Config:
         strategy = self.strategy
         if isinstance(strategy, DefaultStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
-            strategy.refine_stop_iter = int(3_000 * factor)
-            strategy.reset_every = int(2_000 * factor)
+            strategy.refine_stop_iter = int(4_000 * factor)
+            strategy.reset_every = int(2_500 * factor)
             strategy.refine_every = int(strategy.refine_every * factor)
         elif isinstance(strategy, MCMCStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)

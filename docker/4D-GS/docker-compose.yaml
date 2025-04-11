@@ -1,0 +1,19 @@
+services:
+  app:
+    image: 4d_gs
+    container_name: 4d_gs
+    stdin_open: true  
+    tty: true 
+    network_mode: "host"        
+    runtime: nvidia
+    shm_size: 8gb
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - NVIDIA_VISIBLE_DEVICES=0
+      - TORCH_CUDA_ARCH_LIST=8.6
+      - DISPLAY=${DISPLAY} 
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    build:
+      context: ../..
+      dockerfile: docker/4D-GS/Dockerfile

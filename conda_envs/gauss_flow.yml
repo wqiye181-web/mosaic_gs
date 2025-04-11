@@ -1,0 +1,12 @@
+name: gauss_flow
+channels:
+  - nvidia
+  - pytorch
+  - defaults
+dependencies:
+  - python=3.9
+  - numpy
+  - pytorch==2.1.1
+  - torchvision==0.16.1
+  - pytorch-cuda=12.1  # CUDA 12.1 version
+  - pip

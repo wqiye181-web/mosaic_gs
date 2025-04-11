@@ -4,3 +4,7 @@
 
 *results/
 *data/
+
+*images/
+*.png
+*.jpg
