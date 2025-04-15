@@ -14,7 +14,6 @@ services:
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix
-      - /home/lana/gs_thesis/dynamic_gaussian_splatting:/workspace/dynamic_gs
     build:
       context: ..
       dockerfile: docker/Dockerfile

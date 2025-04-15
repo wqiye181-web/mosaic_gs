@@ -10,8 +10,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import tqdm
-import tyro
 import roma
+import tyro
 import yaml
 from fused_ssim import fused_ssim
 from torch import Tensor
@@ -188,7 +188,7 @@ class Runner:
         # Losses & Metrics.
         self.ssim = StructuralSimilarityIndexMeasure(data_range=1.0).to(self.device)
         self.psnr = PeakSignalNoiseRatio(data_range=1.0).to(self.device)
-        self.ms_ssim = MultiScaleStructuralSimilarityIndexMeasure(data_range=1.0)
+        self.ms_ssim = MultiScaleStructuralSimilarityIndexMeasure(data_range=1.0).to(self.device)
 
         if cfg.lpips_net == "alex":
             self.lpips = LearnedPerceptualImagePatchSimilarity(
@@ -209,6 +209,23 @@ class Runner:
                 render_fn=self._viewer_render_fn,
                 mode="training",
             )
+
+    def pairwise_rotation_angle(self, quats):  
+        rot_matrix = roma.unitquat_to_rotmat(quats)  # (N, 3, 3)
+        det = torch.linalg.det(rot_matrix)  # should be close to 1
+        print("Bad matrices:", (det < 0.9).sum())
+        R_rel = rot_matrix.unsqueeze(1).transpose(-1, -2) @ rot_matrix[self._knn_indices]  # (N, K, 3, 3)
+
+        trace = R_rel[..., 0, 0] + R_rel[..., 1, 1] + R_rel[..., 2, 2]  # (N, K)
+
+        # Step 5: Compute angle from trace
+        cos_theta = ((trace - 1) / 2).clamp(-1.0, 1.0)
+        angles = torch.acos(cos_theta) / torch.pi
+        loss = angles.mean()
+        print(f"Loss {loss.item():.3f}")
+        return loss
+        dot = torch.sum(quats.unsqueeze(1) * quats[self._knn_indices], dim=-1).abs().clamp(max=1.0)  # (N, K)
+        return (2 * torch.acos(dot) / torch.pi).mean()
 
     def rasterize_splats(
         self,
@@ -233,22 +250,10 @@ class Runner:
         t2_quats = self._get_rotation_flow(time_t + eps)
 
         additional_loss = 0.5 * F.mse_loss(t2_means, means) + 0.5 * F.mse_loss(t2_quats, quats)
-        # if densification_end:
-        #     ms_per_frame = 1.0 / 5
-        #     eps = 0.1 * ms_per_frame / (163 * ms_per_frame)
-
-        #     t2_means = self._get_position_flow(time_t + eps)
-        #     t2_quats = self._get_rotation_flow(time_t + eps)
-            
-        #     t1_dist = means[self._knn_indices] - means.unsqueeze(1)
-        #     t2_dist = t2_means[self._knn_indices] - t2_means.unsqueeze(1)
-            
-        #     R1 = roma.unitquat_to_rotmat(quats)
-        #     R2 = roma.unitquat_to_rotmat(t2_quats)
-        #     R = R1 @ R2.inverse()
-            
-        #     dist = (t1_dist - torch.matmul(t2_dist, R.transpose(1, 2))) ** 2
-        #     additional_loss = (self._knn_weights.unsqueeze(-1) * dist).mean()
+        if densification_end:                        
+            additional_loss = 0.5 * additional_loss + 0.5 * (
+                0.5 * F.mse_loss(means[self._knn_indices], means.unsqueeze(1)) + 0.5 * self.pairwise_rotation_angle(quats)
+            )
 
         render_colors, render_alphas, info = rasterization(
             means=means,
@@ -358,8 +363,8 @@ class Runner:
                 width=width,
                 height=height,
                 time_t=time_t,
-                densification_end=step>cfg.strategy.refine_stop_iter,
-                # densification_end=step>1,
+                # densification_end=step>cfg.strategy.refine_stop_iter,
+                densification_end=step>1,
                 sh_degree=sh_degree_to_use,
                 near_plane=cfg.near_plane,
                 far_plane=cfg.far_plane,
@@ -388,15 +393,15 @@ class Runner:
             loss.backward()
 
             # if step==cfg.strategy.refine_stop_iter:
-            # # if step == 1:
-            #     theta_w = 100_000
-            #     means = self._get_position_flow(time_t=0.0).detach().cpu().numpy()
-            #     self._knn.fit(means)
-            #     knn_distances, self._knn_indices = self._knn.kneighbors(means) 
-            #     self._knn_indices = torch.from_numpy(self._knn_indices[:, 1:].astype(np.int32)).to(self.device)
-            #     knn_distances = torch.from_numpy(knn_distances[:, 1:].astype(np.float32)).to(self.device)
+            if step == 1:
+                theta_w = 100_000
+                means = self._get_position_flow(time_t=0.0).detach().cpu().numpy()
+                self._knn.fit(means)
+                knn_distances, self._knn_indices = self._knn.kneighbors(means) 
+                self._knn_indices = torch.from_numpy(self._knn_indices[:, 1:].astype(np.int32)).to(self.device)
+                knn_distances = torch.from_numpy(knn_distances[:, 1:].astype(np.float32)).to(self.device)
 
-            #     self._knn_weights = torch.exp(-theta_w*torch.pow(knn_distances, 2))
+                self._knn_weights = torch.exp(-theta_w*torch.pow(knn_distances, 2))
 
             desc = f"loss={loss.item():.3f}| " f"sh degree={sh_degree_to_use}| "
             pbar.set_description(desc)
