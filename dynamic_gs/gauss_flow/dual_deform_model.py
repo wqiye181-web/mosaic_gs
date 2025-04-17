@@ -2,7 +2,7 @@ import torch
 
 mean_dims = 3
 quat_dims = 4
-pol_degree = 2
+pol_degree = 3
 fourier_degree = 8
 
 

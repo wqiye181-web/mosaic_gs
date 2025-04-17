@@ -21,7 +21,7 @@ from gsplat._helper import load_test_data
 from gsplat.distributed import cli
 from gsplat.rendering import rasterization
 from utils.time_viewer import TimeViewer, CameraState
-from experiments.gauss_flow.dual_deform_model import get_polyfourier_fitting_deformation
+from gauss_flow.dual_deform_model import get_polyfourier_fitting_deformation
 
 
 def main(local_rank: int, world_rank, world_size: int, args):

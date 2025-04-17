@@ -61,7 +61,7 @@ class TimeViewer(nerfview.Viewer):
                 int,
             ],
         ], mode: str = "rendering"):
-        self.server = viser.ViserServer(port=port, verbose=False)
+        self.server = viser.ViserServer(host="0.0.0.0", port=port, verbose=False)
         super().__init__(server=self.server, render_fn=render_fn, mode=mode)
         self._renderers: dict[int, TimeViewerRenderer] = {}
 

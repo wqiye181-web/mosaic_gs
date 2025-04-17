@@ -18,7 +18,7 @@ class Config:
     # Path to the Mip-NeRF 360 dataset
     data_dir: str = "data/360_v2/bonsai"
     # Downsample factor for the dataset
-    data_factor: int = 4
+    data_factor: int = 2
     # Directory to save results
     result_dir: str = "results/bonsai"
     # Every N images there is a test image
@@ -41,9 +41,9 @@ class Config:
     # Number of training steps
     max_steps: int = 30_000
     # Steps to evaluate the model
-    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 20_000, 30_000])
+    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 30_000, 60_000])
     # Steps to save the model
-    save_steps: List[int] = field(default_factory=lambda: [5_000, 15_000, 30_000])
+    save_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 30_000, 60_000])
     # Whether to disable video generation during training and evaluation
     disable_video: bool = False
 
@@ -62,7 +62,7 @@ class Config:
     # Initial scale of GS
     init_scale: float = 1.0
     # Weight for SSIM loss
-    ssim_lambda: float = 0.2
+    ssim_lambda: float = 0.05
 
     # Near plane clipping distance
     near_plane: float = 0.01
@@ -94,9 +94,9 @@ class Config:
         strategy = self.strategy
         if isinstance(strategy, DefaultStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
-            strategy.refine_stop_iter = int(3_500 * factor)
-            strategy.reset_every = int(2_000 * factor)
-            strategy.refine_every = int(strategy.refine_every * factor)
+            strategy.refine_stop_iter = int(5_000 * factor)
+            strategy.reset_every = int(3_000 * factor)
+            strategy.refine_every = int(strategy.refine_every)
         elif isinstance(strategy, MCMCStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
             strategy.refine_stop_iter = int(10_000 * factor)

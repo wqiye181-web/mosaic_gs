@@ -3,11 +3,11 @@
 Train dynamic scene reconstruction: 
 
 ```
-python simple_trainer.py mcmc --data_dir experiments/gauss_flow/data/hypernerf/vrig-chicken/ --result_dir experiments/gauss_flow/results/vrig-chicken
+python simple_trainer.py default --data_dir data/hypernerf/virg/vrig-chicken/ --result_dir results/vrig-chicken
 ```
 
 View reconstructed dynamic scene:
 
 ```
-python simple_viewer.py --ckpt experiments/gauss_flow/results/vrig-chicken/ckpts/ckpt_14999_rank0.pt 
+python simple_viewer.py --ckpt results/vrig-chicken/ckpts/ckpt_29999_rank0.pt 
 ```
