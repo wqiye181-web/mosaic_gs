@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import json
 import sys
 from typing import Any, Dict
+from PIL import Image
 
 import imageio.v2 as imageio
 import numpy as np
@@ -9,6 +10,12 @@ import torch
 from pathlib import Path
 import json
 
+from utils.datasets.normalize import (
+    align_principle_axes,
+    similarity_from_cameras,
+    transform_cameras,
+    transform_points,
+)
 
 @dataclass
 class ImageData:
@@ -30,7 +37,8 @@ class Parser:
 
         camera_dir: Path = data_dir / "camera"
         dataset_info: Path = data_dir / "dataset.json"
-        self.image_dir: Path = data_dir / "rgb" / f"{factor}x"
+        self.image_dir: Path = data_dir / "rgb" / "1x"
+        self.factor = factor
 
         assert camera_dir.exists(), "Camera directory does not exist."
         assert dataset_info.exists(), "No dataset info file found."
@@ -42,18 +50,23 @@ class Parser:
         with open(data_dir / "scene.json") as file:
             scene_info = json.load(file)
 
-        with open(data_dir / "metadata.json") as file:
-            metadata = json.load(file)
-
-        self.points = np.load(data_dir / "points.npy")
-        self.bounds = np.array([0.01, 1.0])
+        points = np.load(data_dir / "points.npy")
+        self.points = points
+        
+        self.bounds = np.array([scene_info["near"], scene_info["far"]])
         self.img_info_by_id: dict[str, ImageData] = {}
+        # if dataset_info_file["ids"][0].split("_")[0] == "0":
+        #     self.train_ids = [item_id for item_id in dataset_info_file["ids"] if item_id.split("_")[0] == "0" and int(item_id.split("_")[1]) % 2 == 0 or 
+        #                     item_id.split("_")[0] == "2" and int(item_id.split("_")[1]) % 2 == 1]
+        
+        #     self.val_ids = [item_id for item_id in dataset_info_file["ids"] if item_id.split("_")[0] == "1" or item_id.split("_")[0] == "3"]
+        # else:
         self.train_ids = dataset_info_file["train_ids"]
         self.val_ids = dataset_info_file["val_ids"]
         self.time_max, self.time_min = 0, sys.maxsize
 
         bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
-        camera_locations = []
+        cam2worlds = []
         for item_id in dataset_info_file["ids"]:
             with open(camera_dir / f"{item_id}.json") as file:
                 camera_info_file = json.load(file)
@@ -69,7 +82,8 @@ class Parser:
             K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
             K[:2, :] /= factor
 
-            time_id = metadata[item_id]["time_id"]
+            time_id = int(item_id.split("_")[-1])
+
             self.time_max = max(self.time_max, time_id)
             self.time_min = min(self.time_min, time_id)
             image_size = camera_info_file["image_size"][1] // factor, camera_info_file["image_size"][0] // factor
@@ -81,8 +95,18 @@ class Parser:
                 image_size=image_size,
                 time_id=time_id,
             )
-            camera_locations.append(cam2world[:3, 3])
-        self.scene_scale = np.max(np.linalg.norm(camera_locations - np.mean(camera_locations, axis=0), axis=1))
+            cam2worlds.append(cam2world)
+
+        cam2worlds = np.stack(cam2worlds, axis=0)
+        T1 = similarity_from_cameras(cam2worlds)
+        cam2worlds = transform_cameras(T1, cam2worlds)
+
+        T2 = align_principle_axes(transform_points(T1, points))
+        cam2worlds = transform_cameras(T2, cam2worlds)
+
+        camera_locations = cam2worlds[:, :3, 3]
+        self.scene_scale = np.max(np.linalg.norm(camera_locations - np.mean(camera_locations, axis=0), axis=1)) * 1.5
+
         print(f"Parsed camera info for {len(self.img_info_by_id)} images")
 
     def get_all_cam2worlds(self) -> np.ndarray:
@@ -118,12 +142,14 @@ class Dataset:
     def __getitem__(self, item: int) -> Dict[str, Any]:
         image_id = self.image_ids[item]
         image = imageio.imread(self.parser.image_dir / (image_id + ".png"))[..., :3]
+        image_pil = Image.fromarray(image)
+        image_resized = image_pil.resize((image_pil.width // self.parser.factor, image_pil.height // self.parser.factor), resample=Image.BILINEAR)
         image_info = self.parser.img_info_by_id[image_id]
 
         data = {
             "K": torch.from_numpy(image_info.intrinsic_K.copy()).float(),
             "camtoworld": torch.from_numpy(image_info.cam2world).float(),
-            "image": torch.from_numpy(image).float(),
+            "image": torch.from_numpy(np.array(image_resized)).float(),
             "time": image_info.time_id / (self.parser.time_max - self.parser.time_min),
             "image_id": item,  # the index of the image in the dataset
         }

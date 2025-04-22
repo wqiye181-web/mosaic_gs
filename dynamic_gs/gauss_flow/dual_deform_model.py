@@ -3,7 +3,7 @@ import torch
 mean_dims = 3
 quat_dims = 4
 pol_degree = 3
-fourier_degree = 8
+fourier_degree = 16
 
 
 def get_dddm_params(
@@ -11,11 +11,11 @@ def get_dddm_params(
 ) -> tuple[tuple[str, torch.nn.Parameter], ...]:
     params = [
         # name, value, lr
-        ("mean_deform", torch.nn.Parameter(torch.zeros(num_points, 1 + pol_degree + fourier_degree*2, mean_dims)), 4e-4),
-        ("quat_deform", torch.nn.Parameter(torch.zeros(num_points, 1 + pol_degree + fourier_degree*2, quat_dims)), 4e-4),
-        ("color_deform", torch.nn.Parameter(torch.zeros(num_points, 1 + pol_degree + fourier_degree*2, (sh_degree + 1) ** 2, 3)), 4e-4),
-        ("lambda_s", torch.nn.Parameter(torch.ones(num_points, 1)), 4e-4),
-        ("lambda_b", torch.nn.Parameter(torch.zeros(num_points, 1)), 4e-4),
+        ("mean_deform", torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, mean_dims)), 4e-4, 8e-7),
+        ("quat_deform", torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, quat_dims)), 4e-4, 8e-7),
+        ("color_deform", torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, 3 * (sh_degree + 1) ** 2)), 4e-4, 8e-7),
+        ("lambda_s", torch.nn.Parameter(torch.ones(num_points, 1)), 4e-4, 8e-7),
+        ("lambda_b", torch.nn.Parameter(torch.zeros(num_points, 1)), 4e-4, 8e-7),
     ]
     return params
 
@@ -30,11 +30,11 @@ def get_polyfourier_fitting_deformation(
     """Applies polynomial fitting to the input parameters."""
     def modify_input(time: float, param_index: int):
         time_per_point = lambda_s * time + lambda_b  # [num_points]
-        if param_index < pol_degree + 1:
-            return time_per_point ** param_index
-        fourier_index = param_index - pol_degree - 1
+        if param_index < pol_degree:
+            return time_per_point ** (param_index + 1)
+        fourier_index = param_index - pol_degree
         if fourier_index % 2 == 0:
-            return torch.cos((fourier_index // 2 + 1) * time_per_point * 2 * torch.pi)
+            return torch.cos((fourier_index // 2 + 1) * time_per_point * 2 * torch.pi) - 1
         return torch.sin((fourier_index // 2 + 1) * time_per_point * 2 * torch.pi)
 
     t_expanded = torch.stack(

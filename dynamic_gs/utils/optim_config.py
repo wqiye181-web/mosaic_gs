@@ -36,14 +36,14 @@ class Config:
     # Batch size for training. Learning rates are scaled automatically
     batch_size: int = 1
     # A global factor to scale the number of training steps
-    steps_scaler: float = 1.0
+    steps_scaler: float = 2.0
 
     # Number of training steps
     max_steps: int = 30_000
     # Steps to evaluate the model
-    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 30_000, 60_000])
+    eval_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 20_000, 30_000])
     # Steps to save the model
-    save_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 30_000, 60_000])
+    save_steps: List[int] = field(default_factory=lambda: [5_000, 10_000, 20_000, 30_000])
     # Whether to disable video generation during training and evaluation
     disable_video: bool = False
 
@@ -54,7 +54,7 @@ class Config:
     # Initial extent of GSs as a multiple of the camera extent. Ignored if using sfm
     init_extent: float = 3.0
     # Degree of spherical harmonics
-    sh_degree: int = 0
+    sh_degree: int = 1
     # Turn on another SH degree every this steps
     sh_degree_interval: int = 1000
     # Initial opacity of GS
@@ -62,7 +62,7 @@ class Config:
     # Initial scale of GS
     init_scale: float = 1.0
     # Weight for SSIM loss
-    ssim_lambda: float = 0.05
+    ssim_lambda: float = 0.1
 
     # Near plane clipping distance
     near_plane: float = 0.01
@@ -93,9 +93,9 @@ class Config:
 
         strategy = self.strategy
         if isinstance(strategy, DefaultStrategy):
-            strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
-            strategy.refine_stop_iter = int(5_000 * factor)
-            strategy.reset_every = int(3_000 * factor)
+            strategy.refine_start_iter = int(strategy.refine_start_iter)
+            strategy.refine_stop_iter = int(5_000)
+            strategy.reset_every = int(strategy.reset_every)
             strategy.refine_every = int(strategy.refine_every)
         elif isinstance(strategy, MCMCStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
