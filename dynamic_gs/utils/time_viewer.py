@@ -5,10 +5,13 @@ import viser
 import nerfview
 from nerfview.viewer import CameraState
 from nerfview._renderer import Renderer, RenderTask, InterruptRenderException, set_trace_context
+from viser._viser import _CameraHandleState
 
 import numpy as np
 from typing import Callable, Union
 from jaxtyping import UInt8
+from scipy.spatial.transform import Rotation as R
+
 
 # Dirty hacks, importing from private modules
 class TimeViewerRenderer(Renderer):
@@ -60,10 +63,46 @@ class TimeViewer(nerfview.Viewer):
                 tuple[int, int],
                 int,
             ],
-        ], mode: str = "rendering"):
+        ], mode: str = "rendering", movement_speed = 10.0, cameras: list[np.ndarray, np.ndarray] = []):
         self.server = viser.ViserServer(host="0.0.0.0", port=port, verbose=False)
         super().__init__(server=self.server, render_fn=render_fn, mode=mode)
         self._renderers: dict[int, TimeViewerRenderer] = {}
+        self._movement_speed = movement_speed
+        self._cameras = cameras
+        self._camera_num = 0
+
+    def _switch_camera(self, arg):
+        K, cam2world = self._cameras[self._camera_num]
+        self._camera_num = (self._camera_num + 1) % len(self._cameras)
+
+        position = cam2world[:3, 3]
+        rotation_matrix = cam2world[:3, :3]
+        quaternion = R.from_matrix(rotation_matrix).as_quat()  # xyzw
+        wxyz = np.roll(quaternion, 1)  # COLMAP / Nerfstudio expects wxyz order
+        forward = cam2world[:3, 2]  # Z axis points *into* the scene
+        look_at = position + forward * 1.0  # 1 meter forward
+        up_direction = cam2world[:3, 1]
+
+        fx = K[0, 0]  # focal length in x
+        image_width = 2048
+
+        fov = 2 * np.arctan(image_width / (2 * fx)) * (180 / np.pi)
+        for client in self.server.get_clients().values():
+            state = _CameraHandleState(
+                client=client,
+                wxyz=wxyz,
+                position=position,
+                fov=fov,
+                aspect=2,
+                near=0.01,
+                far=1000.0,
+                look_at=look_at,
+                up_direction=up_direction,
+                update_timestamp=time.time(),
+                camera_cb=client.camera._state.camera_cb
+            )
+            client.camera._state = state
+        self.rerender(arg)
 
     def _define_guis(self):
         super()._define_guis()
@@ -71,6 +110,10 @@ class TimeViewer(nerfview.Viewer):
             "Time", min=0.0, max=1.0, step=0.01, initial_value=0.0
         )
         self.time_slider.on_update(self.rerender)
+        self.switch_camera_button = self.server.gui.add_button(
+            "Switch camera"
+        )
+        # self.switch_camera_button.on_click(self._switch_camera)
 
     def _connect_client(self, client: viser.ClientHandle):
         client_id = client.client_id
@@ -82,6 +125,8 @@ class TimeViewer(nerfview.Viewer):
         @client.camera.on_update
         def _(_: viser.CameraHandle):
             self._last_move_time = time.time()
+            # client.camera._state.position *= self._movement_speed
             with self.server.atomic():
-                camera_state = self.get_camera_state(client)
+                camera_state: CameraState = self.get_camera_state(client)
                 self._renderers[client_id].submit(RenderTask("move", camera_state))
+

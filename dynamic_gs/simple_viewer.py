@@ -10,12 +10,14 @@ import math
 import os
 import time
 from typing import Tuple
+from pathlib import Path
 
 import imageio
 import numpy as np
 import torch
 import torch.nn.functional as F
 import tqdm
+import json
 
 from gsplat._helper import load_test_data
 from gsplat.distributed import cli
@@ -23,6 +25,26 @@ from gsplat.rendering import rasterization
 from utils.time_viewer import TimeViewer, CameraState
 from gauss_flow.dual_deform_model import get_polyfourier_fitting_deformation
 
+
+def get_cameras(camera_dir: str):
+    camera_paths = [path for path in Path(camera_dir).glob("*00000.json")]
+    cameras: list[tuple[np.ndarray, np.ndarray]] = []
+    for path in camera_paths:
+        with open(path) as file:
+            camera_info = json.load(file)
+
+        fx = camera_info["focal_length"]
+        fy = fx * camera_info["pixel_aspect_ratio"]
+        cx, cy = camera_info["principal_point"]
+        K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+
+        rot = np.array(camera_info["orientation"])
+        trans = np.array(camera_info["position"]).reshape(3, 1)
+
+        bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
+        w2c = np.concatenate([np.concatenate([rot, -rot @ trans], axis=1), bottom], axis=0)
+        cameras.append((K, np.linalg.inv(w2c)))
+    return cameras
 
 def main(local_rank: int, world_rank, world_size: int, args):
     torch.manual_seed(42)
@@ -159,12 +181,12 @@ def main(local_rank: int, world_rank, world_size: int, args):
         deformed_means = means + get_polyfourier_fitting_deformation(
             mean_deform, lambda_s, lambda_b, time_step
         )
-        deformed_quats = torch.nn.functional.normalize(quats + get_polyfourier_fitting_deformation(
+        deformed_quats = quats + get_polyfourier_fitting_deformation(
             quat_deform, lambda_s, lambda_b, time_step
-        ))
+        )
         deformed_colors = colors + get_polyfourier_fitting_deformation(
             color_deform, lambda_s, lambda_b, time_step
-        )
+        ).view(*colors.shape)
 
         render_colors, _, _ = rasterization_fn(
             deformed_means,  # [N, 3]
@@ -188,6 +210,7 @@ def main(local_rank: int, world_rank, world_size: int, args):
         port=args.port,
         render_fn=viewer_render_fn,
         mode="rendering",
+        # cameras=get_cameras(args.camera_dir)
     )
     print("Viewer running... Ctrl+C to exit.")
     time.sleep(100000)
@@ -212,6 +235,9 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--port", type=int, default=8080, help="port for the viewer server"
+    )
+    parser.add_argument(
+        "--camera_dir", type=str,
     )
     parser.add_argument("--backend", type=str, default="gsplat", help="gsplat, inria")
     args = parser.parse_args()

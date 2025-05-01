@@ -36,7 +36,7 @@ class Config:
     # Batch size for training. Learning rates are scaled automatically
     batch_size: int = 1
     # A global factor to scale the number of training steps
-    steps_scaler: float = 2.0
+    steps_scaler: float = 1.0
 
     # Number of training steps
     max_steps: int = 30_000
@@ -54,7 +54,7 @@ class Config:
     # Initial extent of GSs as a multiple of the camera extent. Ignored if using sfm
     init_extent: float = 3.0
     # Degree of spherical harmonics
-    sh_degree: int = 1
+    sh_degree: int = 0
     # Turn on another SH degree every this steps
     sh_degree_interval: int = 1000
     # Initial opacity of GS
@@ -63,6 +63,7 @@ class Config:
     init_scale: float = 1.0
     # Weight for SSIM loss
     ssim_lambda: float = 0.1
+    depth_lambda: float = 0.5
 
     # Near plane clipping distance
     near_plane: float = 0.01
@@ -93,10 +94,10 @@ class Config:
 
         strategy = self.strategy
         if isinstance(strategy, DefaultStrategy):
-            strategy.refine_start_iter = int(strategy.refine_start_iter)
-            strategy.refine_stop_iter = int(5_000)
-            strategy.reset_every = int(strategy.reset_every)
-            strategy.refine_every = int(strategy.refine_every)
+            strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
+            strategy.refine_stop_iter = int(5_000 * factor)
+            strategy.reset_every = int(strategy.reset_every * factor)
+            strategy.refine_every = int(strategy.refine_every * factor)
         elif isinstance(strategy, MCMCStrategy):
             strategy.refine_start_iter = int(strategy.refine_start_iter * factor)
             strategy.refine_stop_iter = int(10_000 * factor)

@@ -4,7 +4,9 @@ import os
 import time
 from collections import defaultdict
 from typing import Dict, Tuple
+from pathlib import Path
 
+import cv2
 import imageio
 import numpy as np
 import torch
@@ -35,6 +37,31 @@ from utils.optim_config import Config
 from utils.time_viewer import TimeViewer, CameraState
 from gauss_flow.dual_deform_model import get_polyfourier_fitting_deformation, get_dddm_params
 from sklearn.neighbors import NearestNeighbors
+
+def normalize_depths(depth: torch.Tensor, gt_depth: torch.Tensor):
+    min_gt = gt_depth.min()
+    max_gt = gt_depth.max()
+
+    # Normalize both predicted depth and ground truth depth
+    normalized_pred = (depth - min_gt) / (max_gt - min_gt)
+    normalized_gt = (gt_depth - min_gt) / (max_gt - min_gt)
+
+    return normalized_pred, normalized_gt
+
+def visualize_depth_maps(depth_map: np.ndarray, gt_depth_map: np.ndarray):
+    depth_dir = Path("results/depth")
+    depth_dir.mkdir(parents=True, exist_ok=True)
+
+    depth_vis = cv2.normalize(depth_map, None, 0, 255, cv2.NORM_MINMAX)
+    depth_vis = depth_vis.astype(np.uint8)
+    depth_colored = cv2.applyColorMap(depth_vis, cv2.COLORMAP_PLASMA)
+    
+    gt_depth_vis = cv2.normalize(gt_depth_map, None, 0, 255, cv2.NORM_MINMAX)
+    gt_depth_vis = gt_depth_vis.astype(np.uint8)
+    gt_depth_colored = cv2.applyColorMap(gt_depth_vis, cv2.COLORMAP_PLASMA)
+
+    cv2.imwrite(depth_dir / "depth.png", depth_colored)
+    cv2.imwrite(depth_dir / "gt_depth.png", gt_depth_colored)
 
 
 def create_splats_with_optimizers(
@@ -330,6 +357,8 @@ class Runner:
         for step in pbar:
             if not cfg.disable_viewer:
                 while self.viewer.state.status == "paused":
+                    # Update the scene.
+                    self.viewer.update(step, 0)
                     time.sleep(0.01)
                 self.viewer.lock.acquire()
                 tic = time.time()
@@ -363,7 +392,7 @@ class Runner:
                 sh_degree=sh_degree_to_use,
                 near_plane=cfg.near_plane,
                 far_plane=cfg.far_plane,
-                render_mode="RGB",
+                render_mode="RGB+D",
             )
             if renders.shape[-1] == 4:
                 colors, depths = renders[..., 0:3], renders[..., 3:4]
@@ -383,9 +412,17 @@ class Runner:
             ssimloss = 1.0 - fused_ssim(
                 colors.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
             )
-            loss = l1loss * (1.0 - cfg.ssim_lambda) + ssimloss * cfg.ssim_lambda + 0.005 * add_losses
+            if data.get("depth") is not None:
+                gt_depths = data["depth"].to(device)
+                norm_depths, norm_gt_depths = normalize_depths(depths, gt_depths)
+                l1depth = F.l1_loss(norm_depths, norm_gt_depths)
+                loss = l1loss * (1 - self.cfg.depth_lambda) + l1depth * self.cfg.depth_lambda + 0.005 * add_losses
+            else:
+                loss = l1loss * (1 - self.cfg.ssim_lambda) + ssimloss * self.cfg.ssim_lambda + 0.005 * add_losses
 
             loss.backward()
+            if data.get("depth") is not None:
+                visualize_depth_maps(depths[0].detach().cpu().numpy(), gt_depths[0].detach().cpu().numpy())
 
             if step == cfg.strategy.refine_stop_iter:
                 theta_w = 100_000
@@ -468,6 +505,7 @@ class Runner:
                 self.viewer.state.num_train_rays_per_sec = num_train_rays_per_sec
                 # Update the scene.
                 self.viewer.update(step, num_train_rays_per_step)
+                # self.viewer.state.status = "paused"
 
     @torch.no_grad()
     def eval(self, step: int, stage: str = "val"):

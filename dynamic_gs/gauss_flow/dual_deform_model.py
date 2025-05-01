@@ -3,7 +3,7 @@ import torch
 mean_dims = 3
 quat_dims = 4
 pol_degree = 3
-fourier_degree = 16
+fourier_degree = 8
 
 
 def get_dddm_params(
