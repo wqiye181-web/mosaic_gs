@@ -63,8 +63,26 @@ class TimeViewer(nerfview.Viewer):
                 tuple[int, int],
                 int,
             ],
-        ], mode: str = "rendering", movement_speed = 10.0, cameras: list[np.ndarray, np.ndarray] = []):
+        ], mode: str = "rendering", movement_speed = 10.0, cameras: list[tuple[np.ndarray, np.ndarray]] = []):
         self.server = viser.ViserServer(host="0.0.0.0", port=port, verbose=False)
+        width, height = 640, 480
+        for cam_num, (cam_K, cam2world) in enumerate(cameras):
+            # fx, fy, cx, cy = cam_K[0, 0], cam_K[1, 1], cam_K[0, 2], cam_K[1, 2]
+            # viewmat = cam2world.inverse()
+            rotation_matrix = cam2world[:3, :3]
+            quat_xyzw = R.from_matrix(rotation_matrix).as_quat()
+            quat_wxyz = (quat_xyzw[3], quat_xyzw[0], quat_xyzw[1], quat_xyzw[2])
+
+            self.server.scene.add_camera_frustum(
+                name=f"Camera {cam_num}",
+                fov=2 * np.arctan2(height / 2, cam_K[1, 1]) * 180 / np.pi,
+                aspect=width / height,
+                scale=0.1,
+                position=cam2world[:3, 3],
+                wxyz=quat_wxyz,
+                color=[255, 255, 255]
+            )
+
         super().__init__(server=self.server, render_fn=render_fn, mode=mode)
         self._renderers: dict[int, TimeViewerRenderer] = {}
         self._movement_speed = movement_speed

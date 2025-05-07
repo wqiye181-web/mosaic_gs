@@ -91,7 +91,8 @@ def create_splats_with_optimizers(
     # Initialize the GS size to be the average dist of the 3 nearest neighbors
     dist2_avg = (knn(points, 4)[:, 1:] ** 2).mean(dim=-1)  # [N,]
     dist_avg = torch.sqrt(dist2_avg)
-    scales = torch.log(dist_avg * init_scale).unsqueeze(-1).repeat(1, 3)  # [N, 3]
+    # scales = torch.log(dist_avg * init_scale).unsqueeze(-1)  # [N, 1]
+    scales = torch.log(dist_avg * init_scale).unsqueeze(-1).repeat(1, 3)
 
     # Distribute the GSs to different ranks (also works for single rank)
     points = points[world_rank::world_size]
@@ -140,6 +141,45 @@ def create_splats_with_optimizers(
     }
     return splats, optimizers
 
+T_origin_cam_1 = np.array([[0.0075669399992223775, -0.8622642531908509, 0.5064021120495771, -0.10888508706140533],
+                            [-0.9991131122325053, -0.027496361847876103, -0.03188948181152849, 0.04128046529792671],
+                            [0.04142137593230472, -0.5057116844154926, -0.8617075848926475, 0.3671096225108125],
+                            [0.0, 0.0, 0.0, 1.0]])
+T_origin_cam_2 = np.array([[-0.9999440125148735, -0.010517000786099987, 0.0011681310135393612, 0.114427991488931],
+                            [-0.009479051715092569, 0.841209242924175, -0.5406266338218129, 0.19848493946374854],
+                            [0.004703128127351303, -0.5406074382705002, -0.8412618369285532, 0.36245716317098636],
+                            [0.0, 0.0, 0.0, 1.0]])
+T_origin_cam_3 = np.array([[-0.034666515092594226, 0.8591262226400788, -0.5105882551561873, 0.2919138355990748],
+                            [0.9976076017538381, -0.0008279158114980703, -0.06912588139281654, 0.005529247557228796],
+                            [-0.059810581457297764, -0.5117630781206511, -0.8570421496158571, 0.3827483216661754],
+                            [0.0, 0.0, 0.0, 1.0]])
+
+T_origin = {0: T_origin_cam_1, 1: T_origin_cam_2, 2: T_origin_cam_3}
+
+def get_cameras(camera_dir: str):
+    camera_paths = [path for path in Path(camera_dir).glob("*00001.json")]
+    cameras: list[tuple[np.ndarray, np.ndarray]] = []
+    for cam_num, path in enumerate(camera_paths):
+        with open(path) as file:
+            camera_info = json.load(file)
+
+        fx = camera_info["focal_length"]
+        fy = fx * camera_info["pixel_aspect_ratio"]
+        cx, cy = camera_info["principal_point"]
+        K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+
+        # rot = np.array(camera_info["orientation"])
+        # trans = np.array(camera_info["position"]).reshape(3, 1) 
+
+        # bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
+        # w2c = np.concatenate([np.concatenate([rot, -rot @ trans], axis=1), bottom], axis=0)
+        c2w = np.copy(T_origin[cam_num])
+        c2w[:3, 3] *= 1000
+        # w2c[:3, 3] *= 10
+        # cameras.append((K, np.linalg.inv(w2c)))
+        # c2w = np.concatenate([np.concatenate([rot, trans], axis=1), bottom], axis=0)
+        cameras.append((K, c2w))
+    return cameras
 
 class Runner:
     """Engine for training and testing."""
@@ -197,7 +237,7 @@ class Runner:
         print("Model initialized. Number of GS:", len(self.splats["means"]))
 
         # Densification Strategy
-        self.cfg.strategy.check_sanity(self.splats, self.optimizers)
+        # self.cfg.strategy.check_sanity(self.splats, self.optimizers)
         self._knn = NearestNeighbors(n_neighbors=20, algorithm='auto', metric="euclidean")  # +1 to include self
         self._knn_indices: np.ndarray | None = None
         self._knn_weights: np.ndarray | None = None
@@ -244,6 +284,7 @@ class Runner:
                 port=cfg.port,
                 render_fn=self._viewer_render_fn,
                 mode="training",
+                cameras=get_cameras(cfg.data_dir + "/camera"),
             )
 
     def rasterize_splats(
@@ -272,16 +313,20 @@ class Runner:
         t2_quats_diff = self._get_rotation_flow(eps_time_t)     
         t2_color_diff = self._get_color_flow(eps_time_t)
 
+        # additional_loss = F.mse_loss(means_diff, t2_means_diff) + F.mse_loss(colors_diff, t2_color_diff)
         additional_loss = F.mse_loss(means_diff, t2_means_diff) + F.mse_loss(quats_diff, t2_quats_diff) + F.mse_loss(colors_diff, t2_color_diff)
         if densification_end:           
             mean_dist = self._knn_weights * torch.norm(means_diff[self._knn_indices] - means_diff.unsqueeze(1), dim=-1)  # [N, K]
             quat_dist = self._knn_weights * torch.norm(quats_diff[self._knn_indices] - quats_diff.unsqueeze(1), dim=-1)   # [N, K]
             colors_dist = self._knn_weights * torch.norm(colors_diff[self._knn_indices] - colors_diff.unsqueeze(1), dim=-1)   # [N, K]
  
+            # additional_loss = additional_loss + torch.sum(mean_dist, dim=-1).mean() + torch.sum(colors_dist, dim=-1).mean()
             additional_loss = additional_loss + torch.sum(mean_dist, dim=-1).mean() + torch.sum(quat_dist, dim=-1).mean() + torch.sum(colors_dist, dim=-1).mean()
             
         render_colors, render_alphas, info = rasterization(
             means=self.splats["means"] + means_diff,
+            # quats=torch.Tensor([1, 0, 0, 0]).repeat(len(self.splats["means"]), 1).to(self.device),
+            # scales=scales.repeat(1, 3),
             quats=self.splats["quats"] + quats_diff,
             scales=scales,
             opacities=opacities,

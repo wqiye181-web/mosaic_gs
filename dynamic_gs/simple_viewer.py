@@ -140,7 +140,7 @@ def main(local_rank: int, world_rank, world_size: int, args):
             shN.append(ckpt["shN"])
             color_deform.append(ckpt["color_deform"])
             mean_deform.append(ckpt["mean_deform"])
-            quat_deform.append(ckpt["quat_deform"])
+            # quat_deform.append(ckpt["quat_deform"])
             lambda_s.append(ckpt["lambda_s"])
             lambda_b.append(ckpt["lambda_b"])
         means = torch.cat(means, dim=0)
@@ -153,7 +153,7 @@ def main(local_rank: int, world_rank, world_size: int, args):
         sh_degree = int(math.sqrt(colors.shape[-2]) - 1)
         color_deform = torch.cat(color_deform, dim=0)
         mean_deform = torch.cat(mean_deform, dim=0)
-        quat_deform = torch.cat(quat_deform, dim=0)
+        # quat_deform = torch.cat(quat_deform, dim=0)
         lambda_s = torch.cat(lambda_s, dim=0)
         lambda_b = torch.cat(lambda_b, dim=0) 
 
@@ -181,17 +181,19 @@ def main(local_rank: int, world_rank, world_size: int, args):
         deformed_means = means + get_polyfourier_fitting_deformation(
             mean_deform, lambda_s, lambda_b, time_step
         )
-        deformed_quats = quats + get_polyfourier_fitting_deformation(
-            quat_deform, lambda_s, lambda_b, time_step
-        )
+        # deformed_quats = quats + get_polyfourier_fitting_deformation(
+        #     quat_deform, lambda_s, lambda_b, time_step
+        # )
         deformed_colors = colors + get_polyfourier_fitting_deformation(
             color_deform, lambda_s, lambda_b, time_step
         ).view(*colors.shape)
 
         render_colors, _, _ = rasterization_fn(
             deformed_means,  # [N, 3]
-            deformed_quats,  # [N, 4]
-            scales,  # [N, 3]
+            # deformed_quats,  # [N, 4]
+            # scales,  # [N, 3]
+            torch.Tensor([1, 0, 0, 0]).repeat(len(means), 1).to(device),
+            scales.repeat(1, 3),
             opacities,  # [N]
             deformed_colors,  # [N, S, 3]
             viewmat[None],  # [1, 4, 4]
@@ -210,7 +212,7 @@ def main(local_rank: int, world_rank, world_size: int, args):
         port=args.port,
         render_fn=viewer_render_fn,
         mode="rendering",
-        # cameras=get_cameras(args.camera_dir)
+        cameras=get_cameras(args.camera_dir)
     )
     print("Viewer running... Ctrl+C to exit.")
     time.sleep(100000)

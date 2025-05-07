@@ -18,7 +18,7 @@ class Config:
     # Path to the Mip-NeRF 360 dataset
     data_dir: str = "data/360_v2/bonsai"
     # Downsample factor for the dataset
-    data_factor: int = 2
+    data_factor: int = 1
     # Directory to save results
     result_dir: str = "results/bonsai"
     # Every N images there is a test image
@@ -63,7 +63,7 @@ class Config:
     init_scale: float = 1.0
     # Weight for SSIM loss
     ssim_lambda: float = 0.1
-    depth_lambda: float = 0.5
+    depth_lambda: float = 0.4
 
     # Near plane clipping distance
     near_plane: float = 0.01
