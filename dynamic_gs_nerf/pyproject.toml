@@ -1,0 +1,14 @@
+[project]
+name = "gauss_flow"
+version = "0.0.1"
+
+dependencies = [
+    "nerfstudio" # you may want to consider pinning the version, ie "nerfstudio==0.1.19"
+]
+
+[tool.setuptools.packages.find]
+include = ["gauss_flow*"]
+
+[project.entry-points.'nerfstudio.method_configs']
+gauss-flow = 'gauss_flow.config:GaussFlow'
+gauss-flow-depth = 'gauss_flow.config:GaussFlowDepth'

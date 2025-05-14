@@ -1,0 +1,119 @@
+from nerfstudio.engine.trainer import TrainerConfig
+from nerfstudio.plugins.types import MethodSpecification
+from nerfstudio.pipelines.base_pipeline import VanillaPipelineConfig
+from nerfstudio.data.datasets.depth_dataset import DepthDataset
+from nerfstudio.data.datamanagers.full_images_datamanager import FullImageDatamanagerConfig, FullImageDatamanager
+from nerfstudio.engine.optimizers import AdamOptimizerConfig
+from nerfstudio.engine.schedulers import ExponentialDecaySchedulerConfig
+from nerfstudio.configs.base_config import ViewerConfig
+
+from gauss_flow.data_parser import DynamicGSParserConfig
+from gauss_flow.model import GaussFlowModelConfig
+
+gs_optimizers = {
+    "means": {
+        "optimizer": AdamOptimizerConfig(lr=1.6e-4, eps=1e-15),
+        "scheduler": ExponentialDecaySchedulerConfig(
+            lr_final=1.6e-6,
+            max_steps=30000,
+        ),
+    },
+    "features_dc": {
+        "optimizer": AdamOptimizerConfig(lr=0.0025, eps=1e-15),
+        "scheduler": None,
+    },
+    "features_rest": {
+        "optimizer": AdamOptimizerConfig(lr=0.0025 / 20, eps=1e-15),
+        "scheduler": None,
+    },
+    "opacities": {
+        "optimizer": AdamOptimizerConfig(lr=0.05, eps=1e-15),
+        "scheduler": None,
+    },
+    "scales": {
+        "optimizer": AdamOptimizerConfig(lr=0.005, eps=1e-15),
+        "scheduler": None,
+    },
+    "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
+    "mean_deform": {
+        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "scheduler": ExponentialDecaySchedulerConfig(
+            lr_final=4e-6,
+            max_steps=30000,
+        ),
+    },
+    "quat_deform": {
+        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "scheduler": None,
+    },
+    "color_deform": {
+        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "scheduler": None,
+    },
+    "lambda_s": {
+        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "scheduler": None,
+    },
+    "lambda_b": {
+        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "scheduler": None,
+    },
+    "camera_opt": {
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
+        "scheduler": ExponentialDecaySchedulerConfig(
+            lr_final=5e-7, max_steps=30000, warmup_steps=1000, lr_pre_warmup=0
+        ),
+    },
+    "bilateral_grid": {
+        "optimizer": AdamOptimizerConfig(lr=2e-3, eps=1e-15),
+        "scheduler": ExponentialDecaySchedulerConfig(
+            lr_final=1e-4, max_steps=30000, warmup_steps=1000, lr_pre_warmup=0
+        ),
+    },
+}
+
+GaussFlow = MethodSpecification(
+  config=TrainerConfig(
+    method_name="gauss_flow",
+    steps_per_eval_image=100,
+    steps_per_eval_batch=0,
+    steps_per_save=2000,
+    steps_per_eval_all_images=1000,
+    max_num_iterations=30000,
+    mixed_precision=False,
+    pipeline=VanillaPipelineConfig(
+        model=GaussFlowModelConfig(),
+        datamanager=FullImageDatamanagerConfig(
+            dataparser=DynamicGSParserConfig(downscale_factor=1, load_points_from_depth=True),
+        ),
+    ),
+    optimizers=gs_optimizers,
+    viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
+    vis="viewer",
+  ),
+  description="Custom description",
+)
+
+
+GaussFlowDepth = MethodSpecification(
+  config=TrainerConfig(
+    method_name="gauss_flow_depth",
+    steps_per_eval_image=100,
+    steps_per_eval_batch=0,
+    steps_per_save=2000,
+    steps_per_eval_all_images=1000,
+    max_num_iterations=30000,
+    mixed_precision=False,
+    pipeline=VanillaPipelineConfig(
+        model=GaussFlowModelConfig(),
+        datamanager=FullImageDatamanagerConfig(
+            _target=FullImageDatamanager[DepthDataset],
+            dataparser=DynamicGSParserConfig(downscale_factor=1, load_points_from_depth=True),
+        ),
+    ),
+    optimizers=gs_optimizers,
+    viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
+    vis="viewer",
+  ),
+  description="Custom description",
+)
