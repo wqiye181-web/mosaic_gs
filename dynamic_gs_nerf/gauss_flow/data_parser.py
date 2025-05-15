@@ -54,7 +54,7 @@ class DynamicGSParserConfig(DataParserConfig):
 
     downscale_factor: int = 1
     """The downscale factor for the images."""
-    load_points_from_depth: bool = False
+    load_points_from_depth: bool = True
     """Whether to load initial 3d points from depth."""
     orientation_method: Literal["pca", "up", "vertical", "none"] = "up"
     """The method to use for orientation."""
@@ -62,10 +62,11 @@ class DynamicGSParserConfig(DataParserConfig):
     """The method to use to center the poses."""
     downscale_rounding_mode: Literal["floor", "round", "ceil"] = "floor"
     """How to round downscale image height and Image width."""
-    depth_unit_scale_factor: float = 1.0
+    depth_unit_scale_factor: float = 1.0 / 1000
     """"""
 
-    normalize_cameras: bool = False
+    should_rotate_orientation: bool = True
+    scale_factor: float = 10.0
 
 @dataclass
 class DynamicGSParser(DataParser):
@@ -86,37 +87,38 @@ class DynamicGSParser(DataParser):
             method=self.config.orientation_method,
             center_method=self.config.center_method,
         ) 
-        self.scale_factor = 100
-        if self.config.normalize_cameras:
-            camera_locations = cam2worlds[:, :3, 3]
-            self.scale_factor = self.scale_factor / camera_locations.abs().max().item()
-        
-        self.config.depth_unit_scale_factor = self.scale_factor / 1000
+        self.scale_factor = self.config.scale_factor   
+        self.config.depth_unit_scale_factor *= self.scale_factor
 
     def _generate_dataparser_outputs(self, split="train"):
         split_ids = self._train_ids if split == "train" else self._val_ids
         time_ids = np.array([self._metadata_by_ids[frame].time_id for frame in split_ids])
-        image_filenames, depth_filenames, cams = self.process_frames(split_ids, time_ids, split == "train")
+        image_filenames, depth_filenames, cams = self.process_frames(split_ids, time_ids)
      
-        poses = torch.tensor(cams["camera_to_worlds"]).float()
-        poses, _ = camera_utils.auto_orient_and_center_poses(
-            poses,
-            method=self.config.orientation_method,
-            center_method=self.config.center_method,
-        ) 
-
-        cams["camera_to_worlds"] = np.array(poses)
         points3D = self._extract_init_points(depth_filenames, cams)
         points_rgb = (torch.rand((points3D.shape[0], 3)) * 255).to(torch.uint8)
 
-        poses[:, :3, 3] *= self.scale_factor
+        poses = torch.tensor(cams["camera_to_worlds"]).float()
+        poses[:, 0:3, 1:3] *= -1
         
-        aabb_scale = torch.max(torch.abs(points3D - points3D.mean(dim=0)), dim=0).values
-        print(f"AABB {aabb_scale}")
-        scene_box = SceneBox(
-            aabb=torch.tensor(
-                [[-aabb_scale[0], -aabb_scale[1], -aabb_scale[2]], [aabb_scale[0], aabb_scale[1], aabb_scale[2]]], dtype=torch.float32
+        poses = self.transform_matrix @ poses
+        points3D = (
+            torch.cat(
+                (
+                    points3D,
+                    torch.ones_like(points3D[..., :1]),
+                ),
+                -1,
             )
+            @ self.transform_matrix.T
+        )
+
+        poses[:, :3, 3] *= self.scale_factor
+        points3D *= self.scale_factor
+        
+        aa, bb = list(points3D.min(dim=0).values), list(points3D.max(dim=0).values)
+        scene_box = SceneBox(
+            aabb=torch.tensor([aa, bb], dtype=torch.float32)
         )
         
         cameras = Cameras(
@@ -150,38 +152,31 @@ class DynamicGSParser(DataParser):
         if not self.config.load_points_from_depth:
             points3D = np.load(self.data / "points.npy") 
             points3D = torch.from_numpy(points3D).to(torch.float32)
-            points3D = (
-                torch.cat(
-                    (
-                        points3D,
-                        torch.ones_like(points3D[..., :1]),
-                    ),
-                    -1,
-                )
-                @ self.transform_matrix.T
-            )
-            points3D *= self.scale_factor
             return points3D
         
         CONSOLE.print("Loading points from depth")
-        frame_id = 0
-        depth_file = depth_filenames[frame_id]
-        depth_2d = np.load(depth_file) 
-        depth_2d *= -1 * self.config.depth_unit_scale_factor
+        num_frames = 3
+        points = []
+        for frame_id in range(num_frames):
+            depth_file = depth_filenames[frame_id]
+            depth_2d = np.load(depth_file) 
+            depth_2d *= self.config.depth_unit_scale_factor / self.scale_factor
 
-        height, width, _  = depth_2d.shape
-        cam2world = cams["camera_to_worlds"][frame_id]
-        fx, fy, cx, cy = cams["fx"][frame_id], cams["fy"][frame_id], cams["cx"][frame_id], cams["cy"][frame_id]
+            height, width, _  = depth_2d.shape
+            cam2world = cams["camera_to_worlds"][frame_id]
+            fx, fy, cx, cy = cams["fx"][frame_id], cams["fy"][frame_id], cams["cx"][frame_id], cams["cy"][frame_id]
 
-        x_indices, y_indices = np.meshgrid(np.arange(width), np.arange(height))
-        index_grid = np.array(np.dstack((x_indices, y_indices)), dtype=np.float64)
-        index_grid -= [cx, cy]
-        index_grid = np.concatenate((index_grid, np.ones((height, width, 1))), axis=2)
-        
-        points3D = (index_grid * depth_2d / [fx, fy, 1]).reshape((-1, 3))
-        points_homogeneous = np.hstack((points3D, np.ones((points3D.shape[0], 1))))
-        points3D = torch.from_numpy(points_homogeneous @ cam2world.T).to(torch.float32)[::2, :3]
-        return points3D
+            x_indices, y_indices = np.meshgrid(np.arange(width), np.arange(height))
+            index_grid = np.array(np.dstack((x_indices, y_indices)), dtype=np.float64)
+            index_grid -= [cx, cy]
+            index_grid = np.concatenate((index_grid, np.ones((height, width, 1))), axis=2)
+            
+            points3D = (index_grid * depth_2d / [fx, fy, 1]).reshape((-1, 3))
+            points_homogeneous = np.hstack((points3D, np.ones((points3D.shape[0], 1))))
+            points3D = torch.from_numpy(points_homogeneous @ cam2world.T).to(torch.float32)[::2*num_frames, :3]
+            points.append(points3D)
+
+        return torch.cat(points, dim=0)
         
     
     def extract_cam2worlds(self, frame_names: List[str]) -> torch.Tensor:
@@ -190,21 +185,17 @@ class DynamicGSParser(DataParser):
             cam_json = load_from_json(self.data / f"camera/{frame}.json")
             rotation = np.array(cam_json["orientation"])
             translation = np.array(cam_json["position"]).reshape(3, 1)
-            # w2c = np.concatenate([rotation, -rotation @ translation], 1)
-            # w2c = np.concatenate([w2c, np.array([[0, 0, 0, 1]])], 0)
-            # c2w = np.linalg.inv(w2c)
-            w2c = np.concatenate([rotation, translation], 1)
-            w2c = np.concatenate([w2c, np.array([[0, 0, 0, 1]])], 0)
-            c2w = np.linalg.inv(w2c)
-
-
+            if self.config.should_rotate_orientation:
+                rotation = rotation.T
+            c2w = np.concatenate([rotation, translation], 1)
+            c2w = np.concatenate([c2w, np.array([[0, 0, 0, 1]])], 0)
             c2w[0:3, 1:3] *= -1
             cam2worlds.append(c2w)
 
         cam2worlds = np.stack(cam2worlds, axis=0)
         return torch.tensor(cam2worlds).float()
 
-    def process_frames(self, frame_names: List[str], time_ids: np.ndarray, is_train_set: bool) -> Tuple[List, List, List]:
+    def process_frames(self, frame_names: List[str], time_ids: np.ndarray) -> Tuple[List, List, List]:
         """Read cameras and filenames from the name list.
 
         Args:
@@ -227,14 +218,10 @@ class DynamicGSParser(DataParser):
             cam_json = load_from_json(self.data / f"camera/{frame}.json")
             rotation = np.array(cam_json["orientation"])
             translation = np.array(cam_json["position"]).reshape(3, 1)
-            # w2c = np.concatenate([rotation, -rotation @ translation], 1)
-            # w2c = np.concatenate([w2c, torch.tensor([[0, 0, 0, 1]])], 0)
-            # c2w = np.linalg.inv(w2c)
-
-            w2c = np.concatenate([rotation, translation], 1)
-            w2c = np.concatenate([w2c, np.array([[0, 0, 0, 1]])], 0)
-            c2w = np.linalg.inv(w2c)
-            c2w[0:3, 1:3] *= -1
+            if self.config.should_rotate_orientation:
+                rotation = rotation.T
+            c2w = np.concatenate([rotation, translation], 1)
+            c2w = np.concatenate([c2w, np.array([[0, 0, 0, 1]])], 0)
 
             cams["camera_to_worlds"].append(c2w)
             cams["fx"].append(cam_json["focal_length"] / d)
@@ -255,7 +242,6 @@ class DynamicGSParser(DataParser):
                     str(self.data / f"rgb/{d}x/{frame}.png"),
                     cv2.resize(cv2.imread(str(self.data / f"rgb/1x/{frame}.png")), (w, h)),
                 )
-            CONSOLE.print("finished")
 
         if self.config.load_points_from_depth:
             CONSOLE.print(f"Depth downscale factor {d}x not exist, converting")
@@ -280,9 +266,8 @@ class DynamicGSParser(DataParser):
                 depth[mask != 255] = 0
                 cam = {key: list_value[idx] for key, list_value in cams.items()}
                 cam["camera_to_worlds"] = cam["camera_to_worlds"][[0, 1, 2], :]
+                cam["camera_to_worlds"][:, 1:3] *= -1
                 depth = _rescale_depth(depth, cam)
                 np.save(target_depth_file, depth)
-
-            CONSOLE.print("finished")
 
         return image_filenames, depth_filenames, cams

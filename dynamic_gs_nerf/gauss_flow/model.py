@@ -34,7 +34,7 @@ class GaussFlowModelConfig(SplatfactoModelConfig):
 
     sh_degree: int = 0
     output_depth_during_training: bool = True
-    depth_lambda: float = 0.5
+    depth_lambda: float = 0.2
 
 
 class GaussFlowModel(SplatfactoModel):
@@ -104,6 +104,9 @@ class GaussFlowModel(SplatfactoModel):
         camera_scale_fac = self._get_downscale_factor()
         camera.rescale_output_resolution(1 / camera_scale_fac)
         viewmat = get_viewmat(optimized_camera_to_world)
+        # bottom = torch.tensor([[[0, 0, 0, 1]]]).to(self.device)
+        # c2w = torch.cat([optimized_camera_to_world, bottom], dim=1)
+        # viewmat = torch.linalg.inv(c2w)
         K = camera.get_intrinsics_matrices().cuda()
         W, H = int(camera.width.item()), int(camera.height.item())
         self.last_size = (H, W)

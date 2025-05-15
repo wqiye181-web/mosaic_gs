@@ -84,7 +84,7 @@ GaussFlow = MethodSpecification(
     pipeline=VanillaPipelineConfig(
         model=GaussFlowModelConfig(),
         datamanager=FullImageDatamanagerConfig(
-            dataparser=DynamicGSParserConfig(downscale_factor=1, load_points_from_depth=True),
+            dataparser=DynamicGSParserConfig(downscale_factor=1),
         ),
     ),
     optimizers=gs_optimizers,
@@ -95,9 +95,9 @@ GaussFlow = MethodSpecification(
 )
 
 
-GaussFlowDepth = MethodSpecification(
+GaussFlowNvidia = MethodSpecification(
   config=TrainerConfig(
-    method_name="gauss_flow_depth",
+    method_name="gauss_flow_nvidia",
     steps_per_eval_image=100,
     steps_per_eval_batch=0,
     steps_per_save=2000,
@@ -108,7 +108,42 @@ GaussFlowDepth = MethodSpecification(
         model=GaussFlowModelConfig(),
         datamanager=FullImageDatamanagerConfig(
             _target=FullImageDatamanager[DepthDataset],
-            dataparser=DynamicGSParserConfig(downscale_factor=1, load_points_from_depth=True),
+            dataparser=DynamicGSParserConfig(
+                downscale_factor=1, 
+                load_points_from_depth=True, 
+                depth_unit_scale_factor=1.0 / 100, 
+                scale_factor=5.0,
+            ),
+        ),
+    ),
+    optimizers=gs_optimizers,
+    viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
+    vis="viewer",
+  ),
+  description="Custom description",
+)
+
+
+GaussFlowRos = MethodSpecification(
+  config=TrainerConfig(
+    method_name="gauss_flow_ros",
+    steps_per_eval_image=100,
+    steps_per_eval_batch=0,
+    steps_per_save=2000,
+    steps_per_eval_all_images=1000,
+    max_num_iterations=30000,
+    mixed_precision=False,
+    pipeline=VanillaPipelineConfig(
+        model=GaussFlowModelConfig(),
+        datamanager=FullImageDatamanagerConfig(
+            _target=FullImageDatamanager[DepthDataset],
+            dataparser=DynamicGSParserConfig(
+                downscale_factor=1, 
+                load_points_from_depth=True, 
+                depth_unit_scale_factor=1.0 / 1000, 
+                scale_factor=20.0,
+                should_rotate_orientation=False,
+            ),
         ),
     ),
     optimizers=gs_optimizers,

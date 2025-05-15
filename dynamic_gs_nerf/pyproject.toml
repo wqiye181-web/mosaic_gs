@@ -11,4 +11,5 @@ include = ["gauss_flow*"]
 
 [project.entry-points.'nerfstudio.method_configs']
 gauss-flow = 'gauss_flow.config:GaussFlow'
-gauss-flow-depth = 'gauss_flow.config:GaussFlowDepth'
+gauss-flow-nvidia = 'gauss_flow.config:GaussFlowNvidia'
+gauss-flow-ros = 'gauss_flow.config:GaussFlowRos'
