@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Type, Union
+from typing import List, Optional, Type, Union, Dict
 import numpy as np
 import torch
 from torch.nn import Parameter
@@ -16,6 +16,11 @@ from nerfstudio.cameras.cameras import Cameras
 from nerfstudio.utils.rich_utils import CONSOLE
 
 from nerfstudio.models.splatfacto import SplatfactoModelConfig, SplatfactoModel, get_viewmat
+
+from gauss_flow.utils import map_depth_to_world, map_world_to_uv
+
+from pathlib import Path
+import cv2
 
 
 def normalize_depths(depth: torch.Tensor, gt_depth: torch.Tensor):
@@ -41,7 +46,7 @@ class GaussFlowModel(SplatfactoModel):
     config: GaussFlowModelConfig
     parameter_names = [
         "means", "scales", "quats", "features_dc", "features_rest", "opacities", "mean_deform", 
-        "quat_deform", "color_deform", "lambda_s", "lambda_b"
+        "quat_deform", "color_deform", "lambda_s", "lambda_b", "flag"
     ]
 
     def populate_modules(self) -> None:
@@ -52,7 +57,17 @@ class GaussFlowModel(SplatfactoModel):
         CONSOLE.print(f"Scene scale {scene_scale}")
         self.strategy_state = self.strategy.initialize_state(scene_scale)
 
-    def get_outputs(self, camera: Cameras) -> dict[str, Union[torch.Tensor, list]]:
+        self._camera_time_pairs: list[tuple[int, float]] = []
+        self._prev_camera_id: int = -1
+        self._prev_camera, self._prev_batch = None, None
+
+    def forward(self, ray_bundle: Cameras, batch: Dict) -> Dict[str, Union[torch.Tensor, List]]:
+        if self.collider is not None:
+            ray_bundle = self.collider(ray_bundle)
+
+        return self.get_outputs(ray_bundle, batch)
+
+    def get_outputs(self, camera: Cameras, batch: Optional[Dict] = None) -> dict[str, Union[torch.Tensor, list]]:
         """Takes in a camera and returns a dictionary of outputs.
 
         Args:
@@ -66,13 +81,25 @@ class GaussFlowModel(SplatfactoModel):
             print("Called get_outputs with not a camera")
             return {}
 
+        time_t = camera.times[0].item()
+        if self.training and batch is not None:
+            cam_id = camera.metadata["camera_ids"][0].item()
+
+            self.test_dir = Path("/cluster/home/smorkva/workspace/test")
+            self.test_dir.mkdir(exist_ok=True)
+            if (cam_id, time_t) not in self._camera_time_pairs:
+                if cam_id == self._prev_camera_id:
+                    self._extract_moving_parts(camera, batch, cam_id, time_t)
+                
+                self._prev_camera_id = cam_id
+                self._prev_camera, self._prev_batch = camera, batch
+                self._camera_time_pairs.append((cam_id, time_t))
+
         if self.training:
             assert camera.shape[0] == 1, "Only one camera at a time"
             optimized_camera_to_world = self.camera_optimizer.apply_to_camera(camera)
         else:
             optimized_camera_to_world = camera.camera_to_worlds
-
-        time_t = camera.times[0].item()
 
         # cropping
         if self.crop_box is not None and not self.training:
@@ -104,9 +131,6 @@ class GaussFlowModel(SplatfactoModel):
         camera_scale_fac = self._get_downscale_factor()
         camera.rescale_output_resolution(1 / camera_scale_fac)
         viewmat = get_viewmat(optimized_camera_to_world)
-        # bottom = torch.tensor([[[0, 0, 0, 1]]]).to(self.device)
-        # c2w = torch.cat([optimized_camera_to_world, bottom], dim=1)
-        # viewmat = torch.linalg.inv(c2w)
         K = camera.get_intrinsics_matrices().cuda()
         W, H = int(camera.width.item()), int(camera.height.item())
         self.last_size = (H, W)
@@ -185,8 +209,6 @@ class GaussFlowModel(SplatfactoModel):
         }  # type: ignore
     
     def get_gaussian_param_groups(self) -> dict[str, list[Parameter]]:
-        # Here we explicitly use the means, scales as parameters so that the user can override this function and
-        # specify more if they want to add more optimizable params to gaussians.
         return {
             name: [self.gauss_params[name]] for name in self.parameter_names
         }
@@ -224,7 +246,66 @@ class GaussFlowModel(SplatfactoModel):
             lambda_s = self.gauss_params["lambda_s"]
             lambda_b = self.gauss_params["lambda_b"]
             parameter = self.gauss_params[param_name]
-        return get_polyfourier_fitting_deformation(
+        return self.gauss_params["flag"] * get_polyfourier_fitting_deformation(
             parameter, lambda_s, lambda_b, time_t, self.device
         )
+    
+    def _extract_moving_parts(self, camera: Cameras, batch: Dict, cam_id, time_t):
+        rgb_img, depth = batch["image"].to(self.device), batch["depth_image"].to(self.device)
+
+        cam2world = camera.camera_to_worlds[0]
+        K = camera.get_intrinsics_matrices().cuda()[0]
+        prev_cam2world, prev_K = self._prev_camera.camera_to_worlds[0], self._prev_camera.get_intrinsics_matrices().cuda()[0]
+
+        # cam2world[0:3, 1:3] *= -1
+        # prev_cam2world[0:3, 1:3] *= -1
+        target_w, target_h = int(self._prev_camera.width.item()), int(self._prev_camera.height.item())
+
+        points3d = map_depth_to_world(depth, cam2world, K)
+        uv_map, mask = map_world_to_uv(points3d, prev_cam2world, prev_K)
+        mask2 = (uv_map[:, 0] >= 0) & (uv_map[:, 0] < target_w) & (uv_map[:, 1] >= 0) & (uv_map[:, 1] < target_h)  
+        uv_map = uv_map[mask2]
+        points3d = points3d[mask][mask2]
+        rgb_values = rgb_img.reshape((-1, 3))[mask][mask2]
+
+        mapped_rgb = torch.zeros(target_h, target_w, 3, dtype=torch.float32, device=self.device)
+        mapped_rgb[uv_map[:, 1], uv_map[:, 0], :] = rgb_values
+        prev_rgb = self._prev_batch["image"].to(self.device)
+
+        diff = cv2.absdiff(mapped_rgb.cpu().numpy() * 255, prev_rgb.cpu().numpy() * 255).astype(np.uint8)
+        gray = cv2.cvtColor(diff, cv2.COLOR_RGB2GRAY)
+        _, thresh = cv2.threshold(gray, 2, 255, cv2.THRESH_BINARY)
+        kernel = np.ones((5,5), np.uint8)
+        thresh = cv2.dilate(thresh, kernel, iterations=2)
+
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        bounding_boxes = [cv2.boundingRect(c) for c in contours]
+
+        points3d[:, 1:3] *= -1
+        for (x, y, w, h) in bounding_boxes:
+            target1, target2 = torch.tensor([x, y], device=self.device), torch.tensor([x + w, y + h], device=self.device)
+            target_id1, target_id2 = torch.nonzero((uv_map == target1).all(dim=1), as_tuple=True)[0], torch.nonzero((uv_map == target2).all(dim=1), as_tuple=True)[0]
+
+            if len(target_id1) == 0 or len(target_id2) == 0:
+                continue
+
+            point3d_1, point3d_2 = points3d[target_id1.item()], points3d[target_id2.item()]
+
+            center = (point3d_1 + point3d_2) / 2
+            max_distance = torch.norm(point3d_1 - center).item() * 5
+            # bbox_min, bbox_max = torch.minimum(point3d_1, point3d_2), torch.maximum(point3d_1, point3d_2)
+
+            # print(f"BBBOX {bbox_min}; {bbox_max}")
+            # print(f"Means min {self.means.min(dim=0)} max {self.means.max(dim=0)}")
+
+            mask = torch.norm(self.means - center, dim=1) <= max_distance
+            indices = torch.nonzero(mask, as_tuple=True)[0]
+            print(f"Center {center}; max distance {max_distance}")
+            print(f"Means {self.means}")
+            with torch.no_grad():
+                self.gauss_params["flag"][indices] = torch.ones(len(indices), 1, device=self.gauss_params["flag"].device)
+
+        cv2.imwrite(self.test_dir / f"cam_{cam_id}_{time_t:.2f}.jpg", (mapped_rgb * 255).cpu().numpy())
+        cv2.imwrite(self.test_dir / f"prev_cam_{cam_id}_{time_t:.2f}.jpg", (prev_rgb * 255).cpu().numpy())
+        
 

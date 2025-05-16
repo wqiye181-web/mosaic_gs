@@ -1,12 +1,11 @@
 from nerfstudio.engine.trainer import TrainerConfig
 from nerfstudio.plugins.types import MethodSpecification
-from nerfstudio.pipelines.base_pipeline import VanillaPipelineConfig
-from nerfstudio.data.datasets.depth_dataset import DepthDataset
-from nerfstudio.data.datamanagers.full_images_datamanager import FullImageDatamanagerConfig, FullImageDatamanager
 from nerfstudio.engine.optimizers import AdamOptimizerConfig
 from nerfstudio.engine.schedulers import ExponentialDecaySchedulerConfig
 from nerfstudio.configs.base_config import ViewerConfig
 
+from gauss_flow.pipeline import CustomPipelineConfig
+from gauss_flow.data_manager import ImageTimeDatamanager, ImageTimeDatamanagerConfig
 from gauss_flow.data_parser import DynamicGSParserConfig
 from gauss_flow.model import GaussFlowModelConfig
 
@@ -58,6 +57,10 @@ gs_optimizers = {
         "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
         "scheduler": None,
     },
+    "flag": {
+        "optimizer": AdamOptimizerConfig(lr=0),
+        "scheduler": None,
+    },
     "camera_opt": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
@@ -81,9 +84,9 @@ GaussFlow = MethodSpecification(
     steps_per_eval_all_images=1000,
     max_num_iterations=30000,
     mixed_precision=False,
-    pipeline=VanillaPipelineConfig(
+    pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
-        datamanager=FullImageDatamanagerConfig(
+        datamanager=ImageTimeDatamanagerConfig(
             dataparser=DynamicGSParserConfig(downscale_factor=1),
         ),
     ),
@@ -104,10 +107,10 @@ GaussFlowNvidia = MethodSpecification(
     steps_per_eval_all_images=1000,
     max_num_iterations=30000,
     mixed_precision=False,
-    pipeline=VanillaPipelineConfig(
+    pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
-        datamanager=FullImageDatamanagerConfig(
-            _target=FullImageDatamanager[DepthDataset],
+        datamanager=ImageTimeDatamanagerConfig(
+            _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
                 downscale_factor=1, 
                 load_points_from_depth=True, 
@@ -133,10 +136,10 @@ GaussFlowRos = MethodSpecification(
     steps_per_eval_all_images=1000,
     max_num_iterations=30000,
     mixed_precision=False,
-    pipeline=VanillaPipelineConfig(
+    pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
-        datamanager=FullImageDatamanagerConfig(
-            _target=FullImageDatamanager[DepthDataset],
+        datamanager=ImageTimeDatamanagerConfig(
+            _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
                 downscale_factor=1, 
                 load_points_from_depth=True, 

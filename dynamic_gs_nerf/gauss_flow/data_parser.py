@@ -1,28 +1,22 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, List, Literal, Tuple, Type
+from typing import List, Literal, Tuple, Type
 
 import cv2
 import numpy as np
 import torch
 
 from nerfstudio.cameras import camera_utils
-from nerfstudio.data.dataparsers.dycheck_dataparser import DycheckDataParserConfig, rescale, _load_scene_info, _rescale_depth
+from nerfstudio.data.dataparsers.dycheck_dataparser import rescale, _rescale_depth
 from nerfstudio.cameras.cameras import Cameras, CameraType
 from nerfstudio.data.dataparsers.base_dataparser import DataParser, DataParserConfig, DataparserOutputs
 from nerfstudio.data.scene_box import SceneBox
-from nerfstudio.utils.colors import get_color
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
- 
-translation_1 = np.array([
-    [0, -1, 0, 0],
-    [0, 0, 1, 0],
-    [-1, 0, 0, 0],
-    [0, 0, 0, 1]
-], dtype=np.float32)
-translation_inv = np.linalg.inv(translation_1)
+
+from gauss_flow.utils import map_depth_to_world
+
 
 @dataclass
 class MetadataInfo:
@@ -121,6 +115,7 @@ class DynamicGSParser(DataParser):
             aabb=torch.tensor([aa, bb], dtype=torch.float32)
         )
         
+        num_cameras = len(poses)
         cameras = Cameras(
             fx=torch.tensor(cams["fx"], dtype=torch.float32),
             fy=torch.tensor(cams["fy"], dtype=torch.float32),
@@ -131,6 +126,11 @@ class DynamicGSParser(DataParser):
             times=torch.tensor(cams["times"], dtype=torch.float32),
             camera_to_worlds=poses[:, :3, :4],
             camera_type=CameraType.PERSPECTIVE,
+            metadata={
+                "camera_ids": torch.tensor(cams["camera_ids"], dtype=torch.int32).unsqueeze(-1),
+                "scale_factor": torch.tensor([self.scale_factor] * num_cameras, dtype=torch.float32).unsqueeze(-1),
+                # "transform_matrix": self.transform_matrix.unsqueeze(0).repeat(num_cameras, 1, 1),
+            }
         )
 
         dataparser_outputs = DataparserOutputs(
@@ -162,18 +162,11 @@ class DynamicGSParser(DataParser):
             depth_2d = np.load(depth_file) 
             depth_2d *= self.config.depth_unit_scale_factor / self.scale_factor
 
-            height, width, _  = depth_2d.shape
             cam2world = cams["camera_to_worlds"][frame_id]
             fx, fy, cx, cy = cams["fx"][frame_id], cams["fy"][frame_id], cams["cx"][frame_id], cams["cy"][frame_id]
+            K = torch.tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+            points3D = map_depth_to_world(torch.tensor(depth_2d), torch.tensor(cam2world), K)[::4*num_frames]
 
-            x_indices, y_indices = np.meshgrid(np.arange(width), np.arange(height))
-            index_grid = np.array(np.dstack((x_indices, y_indices)), dtype=np.float64)
-            index_grid -= [cx, cy]
-            index_grid = np.concatenate((index_grid, np.ones((height, width, 1))), axis=2)
-            
-            points3D = (index_grid * depth_2d / [fx, fy, 1]).reshape((-1, 3))
-            points_homogeneous = np.hstack((points3D, np.ones((points3D.shape[0], 1))))
-            points3D = torch.from_numpy(points_homogeneous @ cam2world.T).to(torch.float32)[::2*num_frames, :3]
             points.append(points3D)
 
         return torch.cat(points, dim=0)
@@ -230,7 +223,8 @@ class DynamicGSParser(DataParser):
             cams["cy"].append(cam_json["principal_point"][1] / d)
             cams["height"].append(cam_json["image_size"][1] // d)
             cams["width"].append(cam_json["image_size"][0] // d)
-            cams["times"].append(torch.as_tensor(time_ids[idx] / self._time_max).float())
+            cams["times"].append(time_ids[idx] / self._time_max)
+            cams["camera_ids"].append(self._metadata_by_ids[frame].camera_id)
 
         if not image_filenames[0].exists():
             CONSOLE.print(f"downscale factor {d}x not exist, converting")
