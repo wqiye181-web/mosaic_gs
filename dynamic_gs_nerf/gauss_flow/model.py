@@ -31,7 +31,7 @@ class GaussFlowModelConfig(SplatfactoModelConfig):
 
     sh_degree: int = 0
     output_depth_during_training: bool = True
-    depth_lambda: float = 0.2
+    depth_lambda: float = 0.5
 
 
 class GaussFlowModel(SplatfactoModel):
@@ -46,9 +46,10 @@ class GaussFlowModel(SplatfactoModel):
 
         self.gauss_params.update(get_dddm_params(self.num_points, self.config.sh_degree))
         if len(self.seed_points) > 2:
-            with torch.no_grad():
-                dynamic_flag = self.seed_points[2]
-                self.gauss_params["flag"][:, 0] = dynamic_flag
+            self.gauss_params["flag"] = torch.nn.Parameter(self.seed_points[2])
+        else:
+            self.gauss_params["flag"] = torch.nn.Parameter(torch.ones(self.num_points, 1))
+
         scene_scale = self.scene_box.get_diagonal_length().item()
         CONSOLE.print(f"Scene scale {scene_scale}")
         self.strategy_state = self.strategy.initialize_state(scene_scale)

@@ -8,14 +8,13 @@ import numpy as np
 import torch
 
 from nerfstudio.cameras import camera_utils
-from nerfstudio.data.dataparsers.dycheck_dataparser import rescale, _rescale_depth
 from nerfstudio.cameras.cameras import Cameras, CameraType
 from nerfstudio.data.dataparsers.base_dataparser import DataParser, DataParserConfig, DataparserOutputs
 from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv, PointInfo
+from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv
 
 
 @dataclass
@@ -161,16 +160,16 @@ class DynamicGSParser(DataParser):
         CONSOLE.print("Loading points from depth")
 
         step = 2
-        points_info: list[PointInfo] = []
+        points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
             prev_rgb_img = cv2.imread(img_filenames[frame_num - step], cv2.IMREAD_COLOR)
             prev_rgb_img = cv2.cvtColor(prev_rgb_img, cv2.COLOR_BGR2RGB)
 
-            if len(points_info) == 0:
+            if points_info is None or points_info.size == 1:
                 prev_depth_img = np.load(depth_filenames[frame_num - step])
                 prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
                 prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step)
-                points_info = list(map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K).values())
+                points_info = map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K)
 
             rgb_img = cv2.imread(img_filenames[frame_num], cv2.IMREAD_COLOR)
             rgb_img = cv2.cvtColor(rgb_img, cv2.COLOR_BGR2RGB)
@@ -183,10 +182,7 @@ class DynamicGSParser(DataParser):
             depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
             current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K)
 
-            mapped_rgb = np.zeros_like(rgb_img, dtype=np.float32)
-            for (y, x), point in mapped_points.items():
-                mapped_rgb[y, x] = point.rgb
-
+            mapped_rgb = mapped_points[..., 3:6]
             flow = cv2.calcOpticalFlowFarneback(
                 prev=cv2.cvtColor(mapped_rgb, cv2.COLOR_RGB2GRAY), 
                 next=cv2.cvtColor(rgb_img, cv2.COLOR_RGB2GRAY),
@@ -194,13 +190,11 @@ class DynamicGSParser(DataParser):
                 iterations=3, poly_n=5, poly_sigma=1.2, flags=0
             )
             new_points = get_new_points(mapped_points, current_points, flow)
-            points_info.extend(new_points)
+            points_info = np.concatenate([points_info, new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
-        points_xyz = torch.from_numpy(np.array([point.xyz for point in points_info])).to(torch.float32)
-        points_rgb = torch.from_numpy(np.array([point.rgb for point in points_info])).to(torch.uint8)
-        points_flag = torch.from_numpy(np.array([int(point.is_dynamic) for point in points_info])).to(torch.float32)
-        return points_xyz, points_rgb, points_flag
+        points = torch.from_numpy(points_info).to(torch.float32)
+        return points[:, :3], points[:, 3:6].to(torch.uint8), points[:, 6:7]
     
     def extract_cam2worlds(self, frame_names: List[str]) -> torch.Tensor:
         cam2worlds = []
