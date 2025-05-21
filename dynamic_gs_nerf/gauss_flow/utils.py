@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+import numpy as np
 import torch
 
 mean_dims = 3
@@ -45,34 +47,76 @@ def get_polyfourier_fitting_deformation(
         t_expanded = t_expanded.unsqueeze(-1)
     return torch.sum(t_expanded * params, dim=1, dtype=torch.float32)  # [num_points, par_dim]
 
-def map_depth_to_world(depth: torch.Tensor, cam2world: torch.Tensor, K: torch.Tensor) -> torch.Tensor:
-    height, width, _  = depth.shape
-    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
-    device = depth.device
 
-    y_indices, x_indices = torch.meshgrid(
-        torch.arange(height, dtype=torch.float32, device=device),
-        torch.arange(width, dtype=torch.float32, device=device),
+@dataclass
+class PointInfo:
+    xyz: np.ndarray
+    rgb: np.ndarray
+
+    is_dynamic: bool = False
+
+def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> dict[tuple, PointInfo]:
+    height, width  = depth.shape
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+
+    y_indices, x_indices = np.meshgrid(
+        np.arange(height, dtype=np.float32),
+        np.arange(width, dtype=np.float32),
         indexing='ij'
     )
-    index_grid = torch.stack((x_indices - cx, y_indices - cy, torch.ones_like(x_indices)), dim=-1)  # [W, H, 3]
-    points3D = index_grid * depth / torch.tensor([fx, fy, 1], dtype=torch.float32, device=device)
-    points3D = points3D.reshape((-1, 3))
-    points_homogeneous = torch.cat([points3D, torch.ones_like(points3D[..., :1])], dim=-1)  # [H*W, 4]
-    return (points_homogeneous @ cam2world.T).to(torch.float32)[:, :3]
+    index_grid = np.stack((x_indices - cx, y_indices - cy, np.ones_like(x_indices)), axis=-1)  # [W, H, 3]
+    points_cam = (index_grid * depth[..., None] / np.array([fx, fy, 1], dtype=np.float32)).reshape((-1, 3))
+    points_homogeneous = np.concatenate([points_cam, np.ones_like(points_cam[..., :1])], axis=-1)  # [H*W, 4]
+    points3d = (points_homogeneous @ cam2world.T)[:, :3].astype(np.float32)
 
-def map_world_to_uv(points3d: torch.Tensor, cam2world: torch.Tensor, K: torch.Tensor) -> tuple[torch.Tensor, list[int]]:
-    if cam2world.shape[0] != 4:
-        cam2world = torch.cat([cam2world, torch.tensor([[0, 0, 0, 1]], device=points3d.device)], dim=0)
-    world2cam = torch.linalg.inv(cam2world)
+    uv_map = np.stack((x_indices, y_indices), axis=-1).reshape((-1, 2))
+    mapped_points: dict[tuple, PointInfo] = {}
+    for uv, xyz, rgb in zip(uv_map, points3d, rgb_img.reshape((-1, 3))): 
+        u, v = uv[0], uv[1]
+        mapped_points[(v, u)] = PointInfo(xyz, rgb)
+    return mapped_points
 
-    ones = torch.ones((points3d.shape[0], 1), device=points3d.device)
-    points_hom = torch.cat([points3d, ones], dim=1)  # [N, 4]
+
+def map_points_to_uv(points_info: list[PointInfo], cam2world: np.ndarray, K: np.ndarray, img_size: tuple[int, int]) -> tuple[dict[tuple, PointInfo], list[PointInfo]]:
+    world2cam = np.linalg.inv(cam2world)
+
+    points3d = np.array([point.xyz for point in points_info])
+    points_hom = np.concatenate([points3d, np.ones((points3d.shape[0], 1))], axis=1)  # [N, 4]
     points3d_cam = (points_hom @ world2cam.T)[:, :3]
 
     uv_hom = (K @ points3d_cam.T).T
-    mask = uv_hom[:, 2] != 0
-    uv = uv_hom[mask, :2] / uv_hom[mask, 2:3]
-    uv = torch.round(uv).to(torch.int)
-    return uv, mask
+    # mask = uv_hom[:, 2] != 0
+    uv_hom[uv_hom[:, 2] == 0] += 1e-10 
+    uv_map = uv_hom[:, :2] / uv_hom[:, 2:3]
+    uv_map = np.round(uv_map).astype(np.int32).reshape((-1, 2))
+
+    mapped_points: dict[tuple, PointInfo] = {}
+    updated_points: list[PointInfo] = []
+
+    h, w = img_size
+    for uv, point_info in zip(uv_map, points_info):
+        u, v = uv[0], uv[1]
+        if u < 0 or v < 0 or u >= w or v >= h:
+            updated_points.append(point_info)
+            continue
+        mapped_points[(v, u)] = point_info
+    return mapped_points, updated_points
+
+def get_new_points(prev_points: dict[tuple, PointInfo], new_points: dict[tuple, PointInfo], flow: np.ndarray) -> list[PointInfo]:
+    points: dict[tuple, PointInfo] = new_points
+
+    flow = np.round(flow).astype(np.int32) 
+    h, w, _ = flow.shape
+    for prev_uv, point in prev_points.items():
+        flow_uv = flow[prev_uv]
+        new_uv = prev_uv + flow_uv
+        v, u = new_uv[0], new_uv[1]
+        if u < 0 or v < 0 or u >= w or v >= h:
+            continue
+        points[(v, u)].is_dynamic = point.is_dynamic or (flow_uv != 0).any()
+
+    return list(points.values())
+
+
+
 

@@ -112,9 +112,8 @@ GaussFlowNvidia = MethodSpecification(
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                downscale_factor=1, 
+                downscale_factor=2, 
                 load_points_from_depth=True, 
-                depth_unit_scale_factor=1.0 / 100, 
                 scale_factor=5.0,
             ),
         ),

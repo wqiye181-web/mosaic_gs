@@ -37,8 +37,4 @@ class ImageTimeDatamanager(FullImageDatamanager[DepthDataset]):
             local_rank=local_rank,
             **kwargs,
         )
-        self.train_unseen_cameras = self.initial_train_cameras()
-
-    def initial_train_cameras(self):
-        return [i for i, _ in sorted(enumerate(self.train_dataset.cameras.times), key=lambda x: x[1][0])]
 

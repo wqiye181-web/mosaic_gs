@@ -15,7 +15,7 @@ from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils import map_depth_to_world
+from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv, PointInfo
 
 
 @dataclass
@@ -42,6 +42,10 @@ def _load_metadata_info(data_dir: Path) -> Tuple[dict[str, MetadataInfo], list[s
     return metadata, train_ids, val_ids
 
 
+def _get_cams_matrices(cams: dict[str, list], frame_num: int):
+    fx, fy, cx, cy = cams["fx"][frame_num], cams["fy"][frame_num], cams["cx"][frame_num], cams["cy"][frame_num]
+    return cams["camera_to_worlds"][frame_num], np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+    
 @dataclass
 class DynamicGSParserConfig(DataParserConfig):
     _target: Type = field(default_factory=lambda: DynamicGSParser)
@@ -56,7 +60,7 @@ class DynamicGSParserConfig(DataParserConfig):
     """The method to use to center the poses."""
     downscale_rounding_mode: Literal["floor", "round", "ceil"] = "floor"
     """How to round downscale image height and Image width."""
-    depth_unit_scale_factor: float = 1.0 / 1000
+    depth_unit_scale_factor: float = 1.0
     """"""
 
     should_rotate_orientation: bool = True
@@ -89,33 +93,37 @@ class DynamicGSParser(DataParser):
         time_ids = np.array([self._metadata_by_ids[frame].time_id for frame in split_ids])
         image_filenames, depth_filenames, cams = self.process_frames(split_ids, time_ids)
      
-        points3D = self._extract_init_points(depth_filenames, cams)
-        points_rgb = (torch.rand((points3D.shape[0], 3)) * 255).to(torch.uint8)
-
+        metadata = {
+            "depth_filenames": depth_filenames if len(depth_filenames) > 0 else None,
+            "depth_unit_scale_factor": self.config.depth_unit_scale_factor
+        }
+        scene_box = None
+        if split == "train":
+            points3D, points_rgb, points_flag = self._extract_init_points(image_filenames, depth_filenames, cams)
+            points3D = (
+                torch.cat(
+                    (
+                        points3D,
+                        torch.ones_like(points3D[..., :1]),
+                    ),
+                    -1,
+                )
+                @ self.transform_matrix.T
+            )
+            points3D *= self.scale_factor
+            metadata["points3D_xyz"] = points3D
+            metadata["points3D_rgb"] = points_rgb
+            metadata["points3D_flag"] = points_flag
+            aa, bb = list(points3D.min(dim=0).values), list(points3D.max(dim=0).values)
+            scene_box = SceneBox(
+                aabb=torch.tensor([aa, bb], dtype=torch.float32)
+            )
+        
         poses = torch.tensor(cams["camera_to_worlds"]).float()
         poses[:, 0:3, 1:3] *= -1
-        
         poses = self.transform_matrix @ poses
-        points3D = (
-            torch.cat(
-                (
-                    points3D,
-                    torch.ones_like(points3D[..., :1]),
-                ),
-                -1,
-            )
-            @ self.transform_matrix.T
-        )
-
         poses[:, :3, 3] *= self.scale_factor
-        points3D *= self.scale_factor
         
-        aa, bb = list(points3D.min(dim=0).values), list(points3D.max(dim=0).values)
-        scene_box = SceneBox(
-            aabb=torch.tensor([aa, bb], dtype=torch.float32)
-        )
-        
-        num_cameras = len(poses)
         cameras = Cameras(
             fx=torch.tensor(cams["fx"], dtype=torch.float32),
             fy=torch.tensor(cams["fy"], dtype=torch.float32),
@@ -128,8 +136,6 @@ class DynamicGSParser(DataParser):
             camera_type=CameraType.PERSPECTIVE,
             metadata={
                 "camera_ids": torch.tensor(cams["camera_ids"], dtype=torch.int32).unsqueeze(-1),
-                "scale_factor": torch.tensor([self.scale_factor] * num_cameras, dtype=torch.float32).unsqueeze(-1),
-                # "transform_matrix": self.transform_matrix.unsqueeze(0).repeat(num_cameras, 1, 1),
             }
         )
 
@@ -138,39 +144,63 @@ class DynamicGSParser(DataParser):
             cameras=cameras,
             dataparser_transform=self.transform_matrix,
             scene_box=scene_box,
-            metadata={
-                "depth_filenames": depth_filenames if len(depth_filenames) > 0 else None,
-                "points3D_xyz": points3D,
-                "points3D_rgb": points_rgb,
-                "depth_unit_scale_factor": self.config.depth_unit_scale_factor
-            },
+            metadata=metadata,
         )
         CONSOLE.print("Parsing finished")
         return dataparser_outputs
-    
-    def _extract_init_points(self, depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+        
+    def _extract_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
         if not self.config.load_points_from_depth:
             points3D = np.load(self.data / "points.npy") 
             points3D = torch.from_numpy(points3D).to(torch.float32)
-            return points3D
+            points_rgb = (torch.rand((points3D.shape[0], 3)) * 255).to(torch.uint8)
+            return points3D, points_rgb
         
+        test_dir = Path("/cluster/home/smorkva/workspace/test")
+        test_dir.mkdir(exist_ok=True)
         CONSOLE.print("Loading points from depth")
-        num_frames = 3
-        points = []
-        for frame_id in range(num_frames):
-            depth_file = depth_filenames[frame_id]
-            depth_2d = np.load(depth_file) 
-            depth_2d *= self.config.depth_unit_scale_factor / self.scale_factor
 
-            cam2world = cams["camera_to_worlds"][frame_id]
-            fx, fy, cx, cy = cams["fx"][frame_id], cams["fy"][frame_id], cams["cx"][frame_id], cams["cy"][frame_id]
-            K = torch.tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
-            points3D = map_depth_to_world(torch.tensor(depth_2d), torch.tensor(cam2world), K)[::4*num_frames]
+        step = 2
+        points_info: list[PointInfo] = []
+        for frame_num in range(step, len(img_filenames), step):
+            prev_rgb_img = cv2.imread(img_filenames[frame_num - step], cv2.IMREAD_COLOR)
+            prev_rgb_img = cv2.cvtColor(prev_rgb_img, cv2.COLOR_BGR2RGB)
 
-            points.append(points3D)
+            if len(points_info) == 0:
+                prev_depth_img = np.load(depth_filenames[frame_num - step])
+                prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
+                prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step)
+                points_info = list(map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K).values())
 
-        return torch.cat(points, dim=0)
-        
+            rgb_img = cv2.imread(img_filenames[frame_num], cv2.IMREAD_COLOR)
+            rgb_img = cv2.cvtColor(rgb_img, cv2.COLOR_BGR2RGB)
+
+            img_size = (rgb_img.shape[0], rgb_img.shape[1])
+            cam2world, K = _get_cams_matrices(cams, frame_num)
+            mapped_points, points_info = map_points_to_uv(points_info, cam2world, K, img_size)
+
+            depth_img = np.load(depth_filenames[frame_num])
+            depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
+            current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K)
+
+            mapped_rgb = np.zeros_like(rgb_img, dtype=np.float32)
+            for (y, x), point in mapped_points.items():
+                mapped_rgb[y, x] = point.rgb
+
+            flow = cv2.calcOpticalFlowFarneback(
+                prev=cv2.cvtColor(mapped_rgb, cv2.COLOR_RGB2GRAY), 
+                next=cv2.cvtColor(rgb_img, cv2.COLOR_RGB2GRAY),
+                flow=None, pyr_scale=0.5, levels=3, winsize=15,
+                iterations=3, poly_n=5, poly_sigma=1.2, flags=0
+            )
+            new_points = get_new_points(mapped_points, current_points, flow)
+            points_info.extend(new_points)
+            print(f"Finished extracting {frame_num}/{len(img_filenames)}")
+
+        points_xyz = torch.from_numpy(np.array([point.xyz for point in points_info])).to(torch.float32)
+        points_rgb = torch.from_numpy(np.array([point.rgb for point in points_info])).to(torch.uint8)
+        points_flag = torch.from_numpy(np.array([int(point.is_dynamic) for point in points_info])).to(torch.float32)
+        return points_xyz, points_rgb, points_flag
     
     def extract_cam2worlds(self, frame_names: List[str]) -> torch.Tensor:
         cam2worlds = []
@@ -241,7 +271,7 @@ class DynamicGSParser(DataParser):
             CONSOLE.print(f"Depth downscale factor {d}x not exist, converting")
             target_depth_dir.mkdir(exist_ok=True, parents=True)
             height, width = cams["height"][0], cams["width"][0]
-            zero_depth = np.zeros((height, width, 1))
+            zero_depth = np.zeros((height, width))
 
             for idx, frame in enumerate(frame_names):
                 target_depth_file = target_depth_dir / f"{frame}.npy"
@@ -255,13 +285,7 @@ class DynamicGSParser(DataParser):
                     continue
 
                 depth = np.load(org_depth_file)
-                mask = rescale((depth != 0).astype(np.uint8) * 255, 1 / d, cv2.INTER_AREA)
-                depth = rescale(depth, 1 / d, cv2.INTER_AREA)
-                depth[mask != 255] = 0
-                cam = {key: list_value[idx] for key, list_value in cams.items()}
-                cam["camera_to_worlds"] = cam["camera_to_worlds"][[0, 1, 2], :]
-                cam["camera_to_worlds"][:, 1:3] *= -1
-                depth = _rescale_depth(depth, cam)
-                np.save(target_depth_file, depth)
+                downscaled_depth = cv2.resize(depth, (width, height), interpolation=cv2.INTER_NEAREST)
+                np.save(target_depth_file, downscaled_depth)
 
         return image_filenames, depth_filenames, cams

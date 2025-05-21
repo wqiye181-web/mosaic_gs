@@ -1,7 +1,16 @@
+import typing
 from dataclasses import dataclass, field
-from typing import Type
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Type, Union, cast
 
-from nerfstudio.pipelines.base_pipeline import VanillaPipeline, VanillaPipelineConfig
+import torch.distributed as dist
+from torch.cuda.amp.grad_scaler import GradScaler
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+from nerfstudio.data.datamanagers.base_datamanager import DataManager
+from nerfstudio.models.base_model import Model
+from nerfstudio.utils import profiler
+
+from nerfstudio.pipelines.base_pipeline import VanillaPipeline, VanillaPipelineConfig, Pipeline
 from nerfstudio.utils import profiler
 
 @dataclass
@@ -10,6 +19,42 @@ class CustomPipelineConfig(VanillaPipelineConfig):
 
 
 class CustomPipeline(VanillaPipeline):
+
+    def __init__(
+        self,
+        config: CustomPipelineConfig,
+        device: str,
+        test_mode: Literal["test", "val", "inference"] = "val",
+        world_size: int = 1,
+        local_rank: int = 0,
+        grad_scaler: Optional[GradScaler] = None,
+    ):
+        super().__init__(config, device, test_mode, world_size, local_rank, grad_scaler)
+        seed_pts = None
+        if (
+            hasattr(self.datamanager, "train_dataparser_outputs")
+            and "points3D_xyz" in self.datamanager.train_dataparser_outputs.metadata
+        ):
+            pts = self.datamanager.train_dataparser_outputs.metadata["points3D_xyz"]
+            pts_rgb = self.datamanager.train_dataparser_outputs.metadata["points3D_rgb"]
+            pts_flag = self.datamanager.train_dataparser_outputs.metadata["points3D_flag"]
+            seed_pts = (pts, pts_rgb, pts_flag)
+
+        self._model = config.model.setup(
+            scene_box=self.datamanager.train_dataset.scene_box,
+            num_train_data=len(self.datamanager.train_dataset),
+            metadata=self.datamanager.train_dataset.metadata,
+            device=device,
+            grad_scaler=grad_scaler,
+            seed_points=seed_pts,
+        )
+        self.model.to(device)
+
+        self.world_size = world_size
+        if world_size > 1:
+            self._model = typing.cast(Model, DDP(self._model, device_ids=[local_rank], find_unused_parameters=True))
+            dist.barrier(device_ids=[local_rank])
+
 
     @profiler.time_function
     def get_train_loss_dict(self, step: int):
