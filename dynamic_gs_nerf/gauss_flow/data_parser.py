@@ -159,7 +159,7 @@ class DynamicGSParser(DataParser):
         test_dir.mkdir(exist_ok=True)
         CONSOLE.print("Loading points from depth")
 
-        step = 2
+        step = 1
         points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
             prev_rgb_img = cv2.imread(img_filenames[frame_num - step], cv2.IMREAD_COLOR)
@@ -193,7 +193,9 @@ class DynamicGSParser(DataParser):
             points_info = np.concatenate([points_info, new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
+        points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)
         points = torch.from_numpy(points_info).to(torch.float32)
+        print(f"Number of points: {len(points)}")
         return points[:, :3], points[:, 3:6].to(torch.uint8), points[:, 6:7]
     
     def extract_cam2worlds(self, frame_names: List[str]) -> torch.Tensor:

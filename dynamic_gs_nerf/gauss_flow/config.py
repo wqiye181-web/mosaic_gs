@@ -35,26 +35,26 @@ gs_optimizers = {
     },
     "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
     "mean_deform": {
-        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
-            lr_final=4e-6,
+            lr_final=1e-6,
             max_steps=30000,
         ),
     },
     "quat_deform": {
-        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
     },
     "color_deform": {
-        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
     },
     "lambda_s": {
-        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
     },
     "lambda_b": {
-        "optimizer": AdamOptimizerConfig(lr=0.0004, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
     },
     "flag": {
@@ -112,7 +112,7 @@ GaussFlowNvidia = MethodSpecification(
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                downscale_factor=1, 
+                downscale_factor=2, 
                 load_points_from_depth=True, 
                 scale_factor=5.0,
             ),
@@ -140,10 +140,10 @@ GaussFlowRos = MethodSpecification(
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                downscale_factor=1, 
+                downscale_factor=2, 
                 load_points_from_depth=True, 
                 depth_unit_scale_factor=1.0 / 1000, 
-                scale_factor=20.0,
+                scale_factor=5.0,
                 should_rotate_orientation=False,
             ),
         ),
