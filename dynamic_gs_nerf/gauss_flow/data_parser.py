@@ -14,7 +14,7 @@ from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv
+from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv, visualize_blurred, visualize_flow
 
 
 @dataclass
@@ -41,8 +41,22 @@ def _load_metadata_info(data_dir: Path) -> Tuple[dict[str, MetadataInfo], list[s
     return metadata, train_ids, val_ids
 
 
-def _get_cams_matrices(cams: dict[str, list], frame_num: int):
-    fx, fy, cx, cy = cams["fx"][frame_num], cams["fy"][frame_num], cams["cx"][frame_num], cams["cy"][frame_num]
+def _extract_downscaled_img(filename: str, downscale_factor: int):
+    rgb_img = cv2.imread(filename, cv2.IMREAD_COLOR)
+    rgb_img = cv2.cvtColor(rgb_img, cv2.COLOR_BGR2RGB)
+    cv2_factor = 1.0 / downscale_factor
+    rgb_img = cv2.resize(rgb_img, (0, 0), fx=cv2_factor, fy=cv2_factor)
+    return rgb_img
+
+def _extract_downscaled_depth(filename: str, downscale_factor: int):
+    depth_img = np.load(filename)
+    cv2_factor = 1.0 / downscale_factor
+    depth_img = cv2.resize(depth_img, (0, 0), fx=cv2_factor, fy=cv2_factor, interpolation=cv2.INTER_NEAREST)
+    return depth_img
+
+def _get_cams_matrices(cams: dict[str, list], frame_num: int, downscale_factor: int = 1):
+    fx, fy = cams["fx"][frame_num] / downscale_factor, cams["fy"][frame_num] / downscale_factor
+    cx, cy = cams["cx"][frame_num] / downscale_factor, cams["cy"][frame_num] / downscale_factor
     return cams["camera_to_worlds"][frame_num], np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
     
 @dataclass
@@ -51,6 +65,8 @@ class DynamicGSParserConfig(DataParserConfig):
 
     downscale_factor: int = 1
     """The downscale factor for the images."""
+    downscale_init_factor: int = 2
+    """The downscale factor for the images during initialization."""
     load_points_from_depth: bool = True
     """Whether to load initial 3d points from depth."""
     orientation_method: Literal["pca", "up", "vertical", "none"] = "up"
@@ -94,7 +110,8 @@ class DynamicGSParser(DataParser):
      
         metadata = {
             "depth_filenames": depth_filenames if len(depth_filenames) > 0 else None,
-            "depth_unit_scale_factor": self.config.depth_unit_scale_factor
+            "depth_unit_scale_factor": self.config.depth_unit_scale_factor, 
+            "max_time_t": self._time_max
         }
         scene_box = None
         if split == "train":
@@ -158,42 +175,49 @@ class DynamicGSParser(DataParser):
         test_dir = Path("/cluster/home/smorkva/workspace/test")
         test_dir.mkdir(exist_ok=True)
         CONSOLE.print("Loading points from depth")
+        downscale_factor = self.config.downscale_init_factor
 
-        step = 1
+        step = 4
         points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
-            prev_rgb_img = cv2.imread(img_filenames[frame_num - step], cv2.IMREAD_COLOR)
-            prev_rgb_img = cv2.cvtColor(prev_rgb_img, cv2.COLOR_BGR2RGB)
-
             if points_info is None or points_info.size == 1:
-                prev_depth_img = np.load(depth_filenames[frame_num - step])
+                prev_rgb_img = _extract_downscaled_img(img_filenames[frame_num - step], downscale_factor)
+                prev_depth_img = _extract_downscaled_depth(depth_filenames[frame_num - step], downscale_factor)
                 prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
-                prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step)
+                prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step, downscale_factor)
                 points_info = map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K)
 
-            rgb_img = cv2.imread(img_filenames[frame_num], cv2.IMREAD_COLOR)
-            rgb_img = cv2.cvtColor(rgb_img, cv2.COLOR_BGR2RGB)
+            rgb_img = _extract_downscaled_img(img_filenames[frame_num], downscale_factor)
+            cam2world, K = _get_cams_matrices(cams, frame_num, downscale_factor)
+            depth_img = _extract_downscaled_depth(depth_filenames[frame_num], downscale_factor)
+            depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
 
             img_size = (rgb_img.shape[0], rgb_img.shape[1])
-            cam2world, K = _get_cams_matrices(cams, frame_num)
-            mapped_points, points_info = map_points_to_uv(points_info, cam2world, K, img_size)
+            mapped_points, points_info, mapped_depth = map_points_to_uv(points_info, cam2world, K, img_size)
+            current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K).reshape(mapped_points.shape)
 
-            depth_img = np.load(depth_filenames[frame_num])
-            depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
-            current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K)
+            mapped_rgb, current_rgb = np.zeros_like(rgb_img), np.zeros_like(rgb_img)
 
-            mapped_rgb = mapped_points[..., 3:6]
+            valid_mask = (mapped_depth > 1e-6) & (depth_img > 1e-6)
+            mapped_rgb[valid_mask] = mapped_points[valid_mask, 3:6]
+            current_rgb[valid_mask] = current_points[valid_mask, 3:6]
+
+            mapped_blurred = cv2.GaussianBlur(cv2.cvtColor(mapped_rgb, cv2.COLOR_RGB2GRAY), (19, 19), 0)
+            current_blurred = cv2.GaussianBlur(cv2.cvtColor(current_rgb, cv2.COLOR_RGB2GRAY), (19, 19), 0)
             flow = cv2.calcOpticalFlowFarneback(
-                prev=cv2.cvtColor(mapped_rgb, cv2.COLOR_RGB2GRAY), 
-                next=cv2.cvtColor(rgb_img, cv2.COLOR_RGB2GRAY),
+                prev=mapped_blurred, next=current_blurred,
                 flow=None, pyr_scale=0.5, levels=3, winsize=15,
                 iterations=3, poly_n=5, poly_sigma=1.2, flags=0
             )
-            new_points = get_new_points(mapped_points, current_points, flow)
-            points_info = np.concatenate([points_info, new_points], axis=0)
+
+            visualize_blurred(mapped_blurred, current_blurred, test_dir / f"flow_{frame_num}_gray.png")
+            visualize_flow(img_size, flow, mapped_rgb, current_rgb, test_dir / f"flow_{frame_num}.png")
+            new_points = get_new_points(mapped_points, current_points, flow, depth_img)
+            # points_info = np.concatenate([points_info, new_points], axis=0)
+            points_info = new_points
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
-        points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)
+        # points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)
         points = torch.from_numpy(points_info).to(torch.float32)
         print(f"Number of points: {len(points)}")
         return points[:, :3], points[:, 3:6].to(torch.uint8), points[:, 6:7]
@@ -280,7 +304,7 @@ class DynamicGSParser(DataParser):
                     np.save(target_depth_file, zero_depth)
                     continue
 
-                depth = np.load(org_depth_file)
+                depth = np.load(org_depth_file).astype(np.float32)
                 downscaled_depth = cv2.resize(depth, (width, height), interpolation=cv2.INTER_NEAREST)
                 np.save(target_depth_file, downscaled_depth)
 

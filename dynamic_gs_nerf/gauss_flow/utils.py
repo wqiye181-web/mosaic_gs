@@ -1,7 +1,10 @@
 from dataclasses import dataclass
 import numpy as np
 import torch
+from pathlib import Path
+import cv2
 import pdb
+import matplotlib.pyplot as plt
 
 mean_dims = 3
 quat_dims = 4
@@ -47,6 +50,44 @@ def get_polyfourier_fitting_deformation(
         t_expanded = t_expanded.unsqueeze(-1)
     return torch.sum(t_expanded * params, dim=1, dtype=torch.float32)  # [num_points, par_dim]
 
+def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, plot_path: Path):
+    fig, axes = plt.subplots(1, 2, figsize=(20, 6))
+
+    axes[0].imshow(mapped_img.astype(np.uint8), cmap='gray', interpolation='none')
+    axes[0].set_title("Mapped Image")
+    axes[0].axis('off')
+
+    axes[1].imshow(current_img.astype(np.uint8), cmap='gray', interpolation='none')
+    axes[1].set_title("Original Image")
+    axes[1].axis('off')
+
+    plt.tight_layout()
+    plt.savefig(plot_path, bbox_inches='tight')
+    plt.close()
+
+def visualize_flow(img_size: tuple[int, int], flow: np.ndarray, mapped_img: np.ndarray, current_img: np.ndarray, plot_path: Path):
+    h, w = img_size
+    step = 4
+    y, x = np.mgrid[step//2:h:step, step//2:w:step].astype(int)
+
+    fx, fy = flow[y, x, 0], flow[y, x, 1]  # Flow vectors
+
+    # Plot with quiver
+    fig, axes = plt.subplots(1, 2, figsize=(20, 6))
+
+    axes[0].imshow(mapped_img.astype(np.uint8))
+    axes[0].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
+    axes[0].set_title("Mapped Image")
+    axes[0].axis('off')
+
+    axes[1].imshow(current_img.astype(np.uint8))
+    axes[1].set_title("Original Image")
+    axes[1].axis('off')
+
+    plt.tight_layout()
+    plt.savefig(plot_path, bbox_inches='tight')
+    plt.close()
+
 def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
     height, width  = depth.shape
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
@@ -58,14 +99,15 @@ def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.nda
     )
     index_grid = np.stack((x_indices - cx, y_indices - cy, np.ones_like(x_indices)), axis=-1)  # [W, H, 3]
     points_cam = (index_grid * depth[..., None] / np.array([fx, fy, 1], dtype=np.float32)).reshape((-1, 3))
+
     points_homogeneous = np.concatenate([points_cam, np.ones_like(points_cam[..., :1])], axis=-1)  # [H*W, 4]
     points3d = (points_homogeneous @ cam2world.T)[:, :3].astype(np.float32)
 
-    points_info = np.zeros((len(points3d), 8), np.float32)
+    points_info = np.zeros((len(points3d), 7), np.float32)
     points_info[:, :6] = np.concatenate((points3d, rgb_img.reshape((-1, 3))), axis=-1)
     return points_info
 
-def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarray, img_size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarray, img_size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Creates a map between current image plane and all 3d points. Returnes updated array of all points that excludes points mapped.
     Returns:
@@ -103,6 +145,7 @@ def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarr
     # Unique pixels and first occurrence (closest point)
     unique_pixels, unique_indices = np.unique(pixel_indices_sorted, return_index=True)
 
+    depth_sorted = depth_sorted[unique_indices]
     closest_points = points_info_sorted[unique_indices]
     closest_pixel_indices = unique_pixels
 
@@ -111,6 +154,8 @@ def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarr
 
     mapped_points = np.zeros((h, w, points_info.shape[1]), dtype=points_info.dtype)
     mapped_points[ys, xs] = closest_points
+    mapped_depth = np.zeros((h, w), dtype=np.float32)
+    mapped_depth[ys, xs] = depth_sorted
 
     # points inside image: points_info_valid
     # selected points inside image: closest_points (indices: unique_indices)
@@ -119,56 +164,61 @@ def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarr
 
     # Points inside image but not selected (occluded)
     occluded_points = points_info_valid[~selected_mask]
-    print(f"Ocludded number {len(occluded_points)}")
 
     # Points outside image
     outside_points = points_info[~valid_mask]
 
     # All updated (not mapped) points
     updated_points = np.concatenate([occluded_points, outside_points], axis=0)
-    return mapped_points, updated_points
+    return mapped_points, updated_points, mapped_depth
 
-def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.ndarray) -> np.ndarray:
-    flow = np.round(flow).astype(np.int32) 
+def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.ndarray, current_depth) -> np.ndarray:
+    flow_round = np.round(flow).astype(np.int32) 
     h, w, _ = flow.shape
 
-    points: np.ndarray = new_points.reshape(prev_points.shape)
+    points: np.ndarray = new_points
     y_indices, x_indices = np.meshgrid(
         np.arange(h, dtype=np.uint32),
         np.arange(w, dtype=np.uint32),
         indexing='ij'
     )
     uv = np.stack((y_indices, x_indices), axis=-1)  # [W, H, 2]
-    flow_uv = uv + flow
-    mask = (flow_uv[..., 0] > 0) & (flow_uv[..., 1] > 0) & (flow_uv[..., 0] < h) & (flow_uv[..., 1] < w)
+    flow_uv = uv + flow_round
+    mask = (flow_uv[..., 0] >= 0) & (flow_uv[..., 1] >= 0) & (flow_uv[..., 0] < h) & (flow_uv[..., 1] < w)
 
     flow_masked = flow_uv[mask]
     uv_masked = uv[mask]
 
     prev_dynamic_flag = prev_points[uv_masked[:, 0], uv_masked[:, 1], 6].astype(np.int32)
-    is_flow_present = np.any(flow[mask] != 0, axis=-1).astype(np.int32)
+    is_flow_present = np.any(abs(flow_round[mask]) > 3, axis=-1).astype(np.int32)
     points[flow_masked[:, 0], flow_masked[:, 1], 6] = prev_dynamic_flag | is_flow_present
-    points[flow_masked[:, 0], flow_masked[:, 1], 7] = prev_points[uv_masked[:, 0], uv_masked[:, 1], 7].astype(np.int32) + is_flow_present
 
-    dest_coords = flow_masked[:, 0] * w + flow_masked[:, 1]  # flatten to 1D index
+    # cv2.imwrite(flow_path, 255 * np.any(flow_round != 0, axis=-1).astype(np.int32).reshape((h, w)))
 
-    # Step 2: Find duplicates
-    unique_coords, unique_indices, inverse_indices, counts = np.unique(
-        dest_coords, return_index=True, return_inverse=True, return_counts=True
-    )
+    # uv_coords = uv_masked[..., 0] * w + uv_masked[..., 1]  
+    # dest_coords = flow_masked[..., 0] * w + flow_masked[..., 1]  # flatten to 1D index
 
-    # Step 3: Identify duplicated destinations
-    duplicated_mask = counts[inverse_indices] > 1
+    # # Step 2: Find duplicates
+    # unique_coords, unique_indices, inverse_indices, counts = np.unique(
+    #     dest_coords, return_index=True, return_inverse=True, return_counts=True
+    # )
 
-    # Step 4: Get original (conflicting) source points
-    conflicting_uv = uv_masked[duplicated_mask]
-    conflicting_points = prev_points[conflicting_uv[:, 0], conflicting_uv[:, 1]]
-    print(f"Conflicting points {len(conflicting_points)}")
+    # # Step 3: Identify duplicated destinations
+    # duplicated_mask = counts[inverse_indices] > 1
 
-    output_points = points.reshape(-1, 8)
-    final_points = np.concatenate([output_points, conflicting_points], axis=0)
+    # # Step 4: Get original (conflicting) source points
+    # conflicting_uv = uv_masked.reshape((-1, 2))[duplicated_mask]
+    # conflicting_flow_uv = flow_masked.reshape((-1, 2))[duplicated_mask]
+    # conflicting_prev_depth = prev_depth[uv_coords][duplicated_mask]
+    # conflicting_current_depth = current_depth[dest_coords][duplicated_mask]
+    # keep_mask = conflicting_prev_depth > conflicting_current_depth
 
-    return final_points
+    # conflicting_points = prev_points[conflicting_uv[keep_mask, 0], conflicting_uv[keep_mask, 1]]
+    # output_points = points.reshape(-1, 7)
+
+    # final_points = np.concatenate([output_points, conflicting_points], axis=0)
+
+    return points[current_depth > 1e-6].reshape(-1, 7)
 
 
 

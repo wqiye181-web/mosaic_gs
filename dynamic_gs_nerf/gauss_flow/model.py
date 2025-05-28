@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
 from typing import List, Optional, Type, Union, Dict
+
 import torch
+import torch.nn.functional as F
 from torch.nn import Parameter
-from gauss_flow.utils import get_polyfourier_fitting_deformation, get_dddm_params
+from pytorch_msssim import MS_SSIM
 
 try:
     from gsplat.rendering import rasterization
@@ -11,8 +13,10 @@ except ImportError:
 
 from nerfstudio.cameras.cameras import Cameras
 from nerfstudio.utils.rich_utils import CONSOLE
-
+from nerfstudio.model_components.lib_bilagrid import color_correct
 from nerfstudio.models.splatfacto import SplatfactoModelConfig, SplatfactoModel, get_viewmat
+
+from gauss_flow.utils import get_polyfourier_fitting_deformation, get_dddm_params
 
 
 def normalize_depths(depth: torch.Tensor, gt_depth: torch.Tensor):
@@ -29,9 +33,13 @@ def normalize_depths(depth: torch.Tensor, gt_depth: torch.Tensor):
 class GaussFlowModelConfig(SplatfactoModelConfig):
     _target: Type = field(default_factory=lambda: GaussFlowModel)
 
+    # strategy
+    stop_split_at: int = 5000
+
     sh_degree: int = 0
     output_depth_during_training: bool = True
     depth_lambda: float = 0.5
+    add_loss_lambda: float = 0.01
 
 
 class GaussFlowModel(SplatfactoModel):
@@ -41,22 +49,28 @@ class GaussFlowModel(SplatfactoModel):
         "quat_deform", "color_deform", "lambda_s", "lambda_b", "flag"
     ]
 
-    def populate_modules(self) -> None:
-        super().populate_modules()
+    def __init__(
+        self,
+        *args,
+        max_time_t: float = 0.0,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
 
-        self.gauss_params.update(get_dddm_params(self.num_points, self.config.sh_degree))
+        self._eps = 0.1 / max_time_t
+        dddm_params = get_dddm_params(self.num_points, self.config.sh_degree)
+        self.gauss_params.update(dddm_params)
         if len(self.seed_points) > 2:
             self.gauss_params["flag"] = torch.nn.Parameter(self.seed_points[2])
         else:
             self.gauss_params["flag"] = torch.nn.Parameter(torch.ones(self.num_points, 1))
-
+        
         scene_scale = self.scene_box.get_diagonal_length().item()
         CONSOLE.print(f"Scene scale {scene_scale}")
         self.strategy_state = self.strategy.initialize_state(scene_scale)
 
-        self._camera_time_pairs: list[tuple[int, float]] = []
-        self._prev_camera_id: int = -1
-        self._prev_camera, self._prev_batch = None, None
+        self.ms_ssim = MS_SSIM(data_range=1.0, size_average=True, channel=3)
+        self._additional_loss = 0
 
     def forward(self, ray_bundle: Cameras, batch: Dict) -> Dict[str, Union[torch.Tensor, List]]:
         if self.collider is not None:
@@ -139,6 +153,12 @@ class GaussFlowModel(SplatfactoModel):
         means_diff = self._get_position_flow(time_t, crop_ids)  # [N, 3]
         quats_diff = self._get_rotation_flow(time_t, crop_ids)  # [N, 4]
         colors_diff = self._get_color_flow(time_t, crop_ids)  # [N, K, 3]
+
+        eps_time_t = time_t + self._eps if time_t < 1 else time_t - self._eps
+        t2_means_diff = self._get_position_flow(eps_time_t)
+        t2_quats_diff = self._get_rotation_flow(eps_time_t)     
+        t2_color_diff = self._get_color_flow(eps_time_t)
+        self._additional_loss = F.mse_loss(means_diff, t2_means_diff) + F.mse_loss(quats_diff, t2_quats_diff) + F.mse_loss(colors_diff, t2_color_diff)
 
         render, alpha, self.info = rasterization(
             means=means_crop + means_diff,
@@ -235,7 +255,59 @@ class GaussFlowModel(SplatfactoModel):
             gt_depth = self.get_gt_img(batch["depth_image"])
             pred_depth, gt_depth = normalize_depths(outputs["depth"], gt_depth)
             loss_dict["depth_loss"] = self.config.depth_lambda * torch.abs(gt_depth - pred_depth).mean()
+
+        loss_dict["additional_loss"] = self.config.add_loss_lambda * self._additional_loss 
         return loss_dict
+    
+    def get_image_metrics_and_images(
+        self, outputs: Dict[str, torch.Tensor], batch: Dict[str, torch.Tensor]
+    ) -> tuple[Dict[str, float], Dict[str, torch.Tensor]]:
+        """Writes the test image outputs.
+
+        Args:
+            image_idx: Index of the image.
+            step: Current step.
+            batch: Batch of data.
+            outputs: Outputs of the model.
+
+        Returns:
+            A dictionary of metrics.
+        """
+        gt_rgb = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"])
+        predicted_rgb = outputs["rgb"]
+        cc_rgb = None
+
+        combined_rgb = torch.cat([gt_rgb, predicted_rgb], dim=1)
+
+        if self.config.color_corrected_metrics:
+            cc_rgb = color_correct(predicted_rgb, gt_rgb)
+            cc_rgb = torch.moveaxis(cc_rgb, -1, 0)[None, ...]
+
+        # Switch images from [H, W, C] to [1, C, H, W] for metrics computations
+        gt_rgb = torch.moveaxis(gt_rgb, -1, 0)[None, ...]
+        predicted_rgb = torch.moveaxis(predicted_rgb, -1, 0)[None, ...]
+
+        psnr = self.psnr(gt_rgb, predicted_rgb)
+        ssim = self.ssim(gt_rgb, predicted_rgb)
+        ms_ssim = self.ms_ssim(gt_rgb, predicted_rgb)
+        lpips = self.lpips(gt_rgb, predicted_rgb)
+
+        # all of these metrics will be logged as scalars
+        metrics_dict = {"psnr": float(psnr.item()), "ssim": float(ssim), "ms-ssim": float(ms_ssim), "num_points": float(self.num_points)}  # type: ignore
+        metrics_dict["lpips"] = float(lpips)
+
+        if self.config.color_corrected_metrics:
+            assert cc_rgb is not None
+            cc_psnr = self.psnr(gt_rgb, cc_rgb)
+            cc_ssim = self.ssim(gt_rgb, cc_rgb)
+            cc_lpips = self.lpips(gt_rgb, cc_rgb)
+            metrics_dict["cc_psnr"] = float(cc_psnr.item())
+            metrics_dict["cc_ssim"] = float(cc_ssim)
+            metrics_dict["cc_lpips"] = float(cc_lpips)
+
+        images_dict = {"img": combined_rgb}
+
+        return metrics_dict, images_dict
     
     def _get_position_flow(self, time_t: float, crop_ids=None):
         return self._get_polyfourier_fitting("mean_deform", time_t, crop_ids)

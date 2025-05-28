@@ -75,14 +75,24 @@ gs_optimizers = {
     },
 }
 
+steps_per_eval_image = 100
+steps_per_eval_batch = 0
+steps_per_save = 5000
+steps_per_eval_all_images = 5000
+max_num_iterations = 30000   
+save_only_latest_checkpoint = False
+start_paused = True
+
 GaussFlow = MethodSpecification(
   config=TrainerConfig(
     method_name="gauss_flow",
-    steps_per_eval_image=100,
-    steps_per_eval_batch=0,
-    steps_per_save=2000,
-    steps_per_eval_all_images=1000,
-    max_num_iterations=30000,
+    save_only_latest_checkpoint=save_only_latest_checkpoint,
+    steps_per_eval_image=steps_per_eval_image,
+    steps_per_eval_batch=steps_per_eval_batch,
+    steps_per_save=steps_per_save,
+    steps_per_eval_all_images=steps_per_eval_all_images,
+    max_num_iterations=max_num_iterations,
+    start_paused=start_paused,
     mixed_precision=False,
     pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
@@ -92,7 +102,7 @@ GaussFlow = MethodSpecification(
     ),
     optimizers=gs_optimizers,
     viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
-    vis="viewer",
+    vis="viewer+tensorboard",
   ),
   description="Custom description",
 )
@@ -101,18 +111,20 @@ GaussFlow = MethodSpecification(
 GaussFlowNvidia = MethodSpecification(
   config=TrainerConfig(
     method_name="gauss_flow_nvidia",
-    steps_per_eval_image=100,
-    steps_per_eval_batch=0,
-    steps_per_save=2000,
-    steps_per_eval_all_images=1000,
-    max_num_iterations=30000,
+    save_only_latest_checkpoint=save_only_latest_checkpoint,
+    steps_per_eval_image=steps_per_eval_image,
+    steps_per_eval_batch=steps_per_eval_batch,
+    steps_per_save=steps_per_save,
+    steps_per_eval_all_images=steps_per_eval_all_images,
+    max_num_iterations=max_num_iterations,
+    start_paused=start_paused,
     mixed_precision=False,
     pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                downscale_factor=2, 
+                downscale_factor=1, 
                 load_points_from_depth=True, 
                 scale_factor=5.0,
             ),
@@ -120,7 +132,7 @@ GaussFlowNvidia = MethodSpecification(
     ),
     optimizers=gs_optimizers,
     viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
-    vis="viewer",
+    vis="viewer+tensorboard",
   ),
   description="Custom description",
 )
@@ -129,18 +141,20 @@ GaussFlowNvidia = MethodSpecification(
 GaussFlowRos = MethodSpecification(
   config=TrainerConfig(
     method_name="gauss_flow_ros",
-    steps_per_eval_image=100,
-    steps_per_eval_batch=0,
-    steps_per_save=2000,
-    steps_per_eval_all_images=1000,
-    max_num_iterations=30000,
+    save_only_latest_checkpoint=save_only_latest_checkpoint,
+    steps_per_eval_image=steps_per_eval_image,
+    steps_per_eval_batch=steps_per_eval_batch,
+    steps_per_save=steps_per_save,
+    steps_per_eval_all_images=steps_per_eval_all_images,
+    max_num_iterations=max_num_iterations,
+    start_paused=start_paused,
     mixed_precision=False,
     pipeline=CustomPipelineConfig(
         model=GaussFlowModelConfig(),
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                downscale_factor=2, 
+                downscale_factor=1, 
                 load_points_from_depth=True, 
                 depth_unit_scale_factor=1.0 / 1000, 
                 scale_factor=5.0,
@@ -150,7 +164,7 @@ GaussFlowRos = MethodSpecification(
     ),
     optimizers=gs_optimizers,
     viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
-    vis="viewer",
+    vis="viewer+tensorboard",
   ),
   description="Custom description",
 )

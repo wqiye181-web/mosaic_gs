@@ -1,6 +1,6 @@
 import typing
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Type, Union, cast
+from typing import Literal, Optional, Type
 
 import torch.distributed as dist
 from torch.cuda.amp.grad_scaler import GradScaler
@@ -29,16 +29,21 @@ class CustomPipeline(VanillaPipeline):
         local_rank: int = 0,
         grad_scaler: Optional[GradScaler] = None,
     ):
-        super().__init__(config, device, test_mode, world_size, local_rank, grad_scaler)
+        Pipeline.__init__(self)
+        self.config = config
+        self.test_mode = test_mode
+        self.datamanager: DataManager = config.datamanager.setup(
+            device=device, test_mode=test_mode, world_size=world_size, local_rank=local_rank
+        )
         seed_pts = None
-        if (
-            hasattr(self.datamanager, "train_dataparser_outputs")
-            and "points3D_xyz" in self.datamanager.train_dataparser_outputs.metadata
-        ):
-            pts = self.datamanager.train_dataparser_outputs.metadata["points3D_xyz"]
-            pts_rgb = self.datamanager.train_dataparser_outputs.metadata["points3D_rgb"]
-            pts_flag = self.datamanager.train_dataparser_outputs.metadata["points3D_flag"]
-            seed_pts = (pts, pts_rgb, pts_flag)
+        max_time_t = 0
+        if hasattr(self.datamanager, "train_dataparser_outputs"):
+            max_time_t = self.datamanager.train_dataparser_outputs.metadata.get("max_time_t", 0)
+            if "points3D_xyz" in self.datamanager.train_dataparser_outputs.metadata:
+                pts = self.datamanager.train_dataparser_outputs.metadata["points3D_xyz"]
+                pts_rgb = self.datamanager.train_dataparser_outputs.metadata["points3D_rgb"]
+                pts_flag = self.datamanager.train_dataparser_outputs.metadata["points3D_flag"]
+                seed_pts = (pts, pts_rgb, pts_flag)
 
         self._model = config.model.setup(
             scene_box=self.datamanager.train_dataset.scene_box,
@@ -47,6 +52,7 @@ class CustomPipeline(VanillaPipeline):
             device=device,
             grad_scaler=grad_scaler,
             seed_points=seed_pts,
+            max_time_t=max_time_t,
         )
         self.model.to(device)
 
