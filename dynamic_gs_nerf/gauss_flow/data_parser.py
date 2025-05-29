@@ -14,8 +14,9 @@ from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils import map_depth_to_world, get_new_points, map_points_to_uv, visualize_blurred, visualize_flow
-
+from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv
+from gauss_flow.utils.motion_flow import cv2_optical_flow
+import pdb
 
 @dataclass
 class MetadataInfo:
@@ -172,15 +173,13 @@ class DynamicGSParser(DataParser):
             points_rgb = (torch.rand((points3D.shape[0], 3)) * 255).to(torch.uint8)
             return points3D, points_rgb
         
-        test_dir = Path("/cluster/home/smorkva/workspace/test")
-        test_dir.mkdir(exist_ok=True)
         CONSOLE.print("Loading points from depth")
         downscale_factor = self.config.downscale_init_factor
 
         step = 4
         points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
-            if points_info is None or points_info.size == 1:
+            if points_info is None:
                 prev_rgb_img = _extract_downscaled_img(img_filenames[frame_num - step], downscale_factor)
                 prev_depth_img = _extract_downscaled_depth(depth_filenames[frame_num - step], downscale_factor)
                 prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
@@ -198,23 +197,15 @@ class DynamicGSParser(DataParser):
 
             mapped_rgb, current_rgb = np.zeros_like(rgb_img), np.zeros_like(rgb_img)
 
-            valid_mask = (mapped_depth > 1e-6) & (depth_img > 1e-6)
+            valid_mask = (mapped_depth > 1e-2) & (depth_img > 1e-2)
+            unseen_regions = (mapped_depth < 1e-2) & (depth_img > 1e-2)
             mapped_rgb[valid_mask] = mapped_points[valid_mask, 3:6]
-            current_rgb[valid_mask] = current_points[valid_mask, 3:6]
+            mapped_rgb[unseen_regions] = current_points[unseen_regions, 3:6]
+            current_rgb[depth_img > 1e-2] = current_points[depth_img > 1e-2, 3:6]
 
-            mapped_blurred = cv2.GaussianBlur(cv2.cvtColor(mapped_rgb, cv2.COLOR_RGB2GRAY), (19, 19), 0)
-            current_blurred = cv2.GaussianBlur(cv2.cvtColor(current_rgb, cv2.COLOR_RGB2GRAY), (19, 19), 0)
-            flow = cv2.calcOpticalFlowFarneback(
-                prev=mapped_blurred, next=current_blurred,
-                flow=None, pyr_scale=0.5, levels=3, winsize=15,
-                iterations=3, poly_n=5, poly_sigma=1.2, flags=0
-            )
-
-            visualize_blurred(mapped_blurred, current_blurred, test_dir / f"flow_{frame_num}_gray.png")
-            visualize_flow(img_size, flow, mapped_rgb, current_rgb, test_dir / f"flow_{frame_num}.png")
+            flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
             new_points = get_new_points(mapped_points, current_points, flow, depth_img)
-            # points_info = np.concatenate([points_info, new_points], axis=0)
-            points_info = new_points
+            points_info = np.concatenate([points_info, new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
         # points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)

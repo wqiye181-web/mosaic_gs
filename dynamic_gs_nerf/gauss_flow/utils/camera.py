@@ -1,92 +1,4 @@
-from dataclasses import dataclass
 import numpy as np
-import torch
-from pathlib import Path
-import cv2
-import pdb
-import matplotlib.pyplot as plt
-
-mean_dims = 3
-quat_dims = 4
-pol_degree = 3
-fourier_degree = 8
-
-
-def get_dddm_params(
-    num_points: int, sh_degree: int,
-) -> tuple[tuple[str, torch.nn.Parameter], ...]:
-    params = {
-        # name, value, lr
-        "mean_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, mean_dims)),
-        "quat_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, quat_dims)),
-        "color_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, 3 * (sh_degree + 1) ** 2)),
-        "lambda_s": torch.nn.Parameter(torch.ones(num_points, 1)),
-        "lambda_b": torch.nn.Parameter(torch.zeros(num_points, 1)),
-    }
-    return params
-
-
-def get_polyfourier_fitting_deformation(
-    params: torch.Tensor, # [num_points, num_polyfourier_params, par_dim]
-    lambda_s: torch.Tensor, # [num_points]
-    lambda_b: torch.Tensor, # [num_points]
-    time: float,
-    device: str = "cuda",
-) -> torch.Tensor:
-    """Applies polynomial fitting to the input parameters."""
-    def modify_input(time: float, param_index: int):
-        time_per_point = lambda_s * time + lambda_b  # [num_points]
-        if param_index < pol_degree:
-            return time_per_point ** (param_index + 1)
-        fourier_index = param_index - pol_degree
-        if fourier_index % 2 == 0:
-            return torch.cos((fourier_index // 2 + 1) * time_per_point * 2 * torch.pi) - 1
-        return torch.sin((fourier_index // 2 + 1) * time_per_point * 2 * torch.pi)
-
-    t_expanded = torch.stack(
-        [modify_input(time, param_index) for param_index in range(params.shape[1])], dim=1
-    ).reshape((-1, params.shape[1], 1)).to(device)
-    while t_expanded.ndim < params.ndim:
-        t_expanded = t_expanded.unsqueeze(-1)
-    return torch.sum(t_expanded * params, dim=1, dtype=torch.float32)  # [num_points, par_dim]
-
-def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, plot_path: Path):
-    fig, axes = plt.subplots(1, 2, figsize=(20, 6))
-
-    axes[0].imshow(mapped_img.astype(np.uint8), cmap='gray', interpolation='none')
-    axes[0].set_title("Mapped Image")
-    axes[0].axis('off')
-
-    axes[1].imshow(current_img.astype(np.uint8), cmap='gray', interpolation='none')
-    axes[1].set_title("Original Image")
-    axes[1].axis('off')
-
-    plt.tight_layout()
-    plt.savefig(plot_path, bbox_inches='tight')
-    plt.close()
-
-def visualize_flow(img_size: tuple[int, int], flow: np.ndarray, mapped_img: np.ndarray, current_img: np.ndarray, plot_path: Path):
-    h, w = img_size
-    step = 4
-    y, x = np.mgrid[step//2:h:step, step//2:w:step].astype(int)
-
-    fx, fy = flow[y, x, 0], flow[y, x, 1]  # Flow vectors
-
-    # Plot with quiver
-    fig, axes = plt.subplots(1, 2, figsize=(20, 6))
-
-    axes[0].imshow(mapped_img.astype(np.uint8))
-    axes[0].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
-    axes[0].set_title("Mapped Image")
-    axes[0].axis('off')
-
-    axes[1].imshow(current_img.astype(np.uint8))
-    axes[1].set_title("Original Image")
-    axes[1].axis('off')
-
-    plt.tight_layout()
-    plt.savefig(plot_path, bbox_inches='tight')
-    plt.close()
 
 def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
     height, width  = depth.shape
@@ -218,7 +130,7 @@ def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.nda
 
     # final_points = np.concatenate([output_points, conflicting_points], axis=0)
 
-    return points[current_depth > 1e-6].reshape(-1, 7)
+    return points[current_depth > 1e-2].reshape(-1, 7)
 
 
 

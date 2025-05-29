@@ -16,7 +16,7 @@ from nerfstudio.utils.rich_utils import CONSOLE
 from nerfstudio.model_components.lib_bilagrid import color_correct
 from nerfstudio.models.splatfacto import SplatfactoModelConfig, SplatfactoModel, get_viewmat
 
-from gauss_flow.utils import get_polyfourier_fitting_deformation, get_dddm_params
+from gauss_flow.models.gauss_flow import get_polyfourier_fitting_deformation, get_dddm_params
 
 
 def normalize_depths(depth: torch.Tensor, gt_depth: torch.Tensor):
