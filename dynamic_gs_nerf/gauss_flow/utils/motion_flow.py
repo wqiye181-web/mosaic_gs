@@ -52,10 +52,14 @@ def extract_difference_regions(prev_img: np.ndarray, next_img: np.ndarray, blur_
 
 def generate_masks(segmentor: SAM2ImagePredictor, img: np.ndarray, rectangles: np.ndarray, vis_filename: str | None = None) -> np.ndarray:
     if len(rectangles) == 0:
-        return
+        return []
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         segmentor.set_image(img)
         masks, scores, _ = segmentor.predict(box=rectangles, multimask_output=False)
+
+    masks = masks[np.newaxis, ...] if masks.ndim != 4 else masks
     
     if vis_filename is not None:
         save_masks(img, masks, scores, vis_filename, input_boxes=rectangles, borders=True)
+
+    return masks

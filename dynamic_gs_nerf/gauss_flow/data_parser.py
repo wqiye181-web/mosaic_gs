@@ -14,7 +14,7 @@ from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv
+from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv, get_new_points_from_sam
 from gauss_flow.utils.motion_flow import cv2_optical_flow, extract_difference_regions, generate_masks
 from gauss_flow.models.sam2 import get_image_predictor
 import pdb
@@ -205,11 +205,13 @@ class DynamicGSParser(DataParser):
             mapped_rgb[unseen_regions] = current_points[unseen_regions, 3:6]
             current_rgb[depth_img > 1e-2] = current_points[depth_img > 1e-2, 3:6]
 
-            flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
-            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15, f"{frame_num}")
-            generate_masks(self._sam_img_predictor, current_rgb, rectangles, f"{frame_num}.png")
-            new_points = get_new_points(mapped_points, current_points, flow, depth_img)
-            points_info = np.concatenate([points_info, new_points], axis=0)
+            # flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
+            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15)
+            masks = generate_masks(self._sam_img_predictor, current_rgb, rectangles)
+            new_points = get_new_points_from_sam(mapped_points, current_points, masks, rectangles)
+
+            valid_new_points = new_points[depth_img > 1e-2].reshape(-1, 7)
+            points_info = np.concatenate([points_info, valid_new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
         # points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)

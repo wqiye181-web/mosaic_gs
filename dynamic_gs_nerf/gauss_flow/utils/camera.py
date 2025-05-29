@@ -1,4 +1,5 @@
 import numpy as np
+import pdb
 
 def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
     height, width  = depth.shape
@@ -84,7 +85,7 @@ def map_points_to_uv(points_info: np.ndarray, cam2world: np.ndarray, K: np.ndarr
     updated_points = np.concatenate([occluded_points, outside_points], axis=0)
     return mapped_points, updated_points, mapped_depth
 
-def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.ndarray, current_depth) -> np.ndarray:
+def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.ndarray) -> np.ndarray:
     flow_round = np.round(flow).astype(np.int32) 
     h, w, _ = flow.shape
 
@@ -130,8 +131,20 @@ def get_new_points(prev_points: np.ndarray, new_points: np.ndarray, flow: np.nda
 
     # final_points = np.concatenate([output_points, conflicting_points], axis=0)
 
-    return points[current_depth > 1e-2].reshape(-1, 7)
+    return points
 
 
+def get_new_points_from_sam(prev_points: np.ndarray, new_points: np.ndarray, masks: np.ndarray, bboxes: np.ndarray) -> np.ndarray:
+    h, w = prev_points.shape[:2]
+    dynamic_regions = np.zeros((h, w), dtype=np.uint8)
+    for mask in masks:
+        dynamic_regions = dynamic_regions | (mask[0].astype(np.uint8))
+    new_points[dynamic_regions == 1, 6] = True
 
+    movement_regions = np.zeros((h, w), dtype=np.uint8)
+    for x1, y1, x2, y2 in bboxes:
+        movement_regions[y1:y2, x1:x2] = 1
+
+    new_points[movement_regions == 0, 6] = prev_points[movement_regions == 0, 6]
+    return new_points
 

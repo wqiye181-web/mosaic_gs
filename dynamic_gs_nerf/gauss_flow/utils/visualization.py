@@ -105,10 +105,8 @@ def save_masks(image, masks, scores, vis_filename, point_coords=None, input_boxe
     test_dir.mkdir(exist_ok=True, parents=True)
     plt.figure(figsize=(10, 10))
     plt.imshow(image)
-    # pdb.set_trace()
     for mask in masks:
-        mask = mask.squeeze(0) if mask.ndim != 2 else mask
-        show_mask(mask, plt.gca(), random_color=True)
+        show_mask(mask[0], plt.gca(), random_color=True)
     if point_coords is not None:
         assert input_labels is not None
         show_points(point_coords, input_labels, plt.gca())
