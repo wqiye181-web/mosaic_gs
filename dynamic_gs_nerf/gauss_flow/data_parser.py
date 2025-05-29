@@ -15,7 +15,8 @@ from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
 from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv
-from gauss_flow.utils.motion_flow import cv2_optical_flow
+from gauss_flow.utils.motion_flow import cv2_optical_flow, extract_difference_regions, generate_masks
+from gauss_flow.models.sam2 import get_image_predictor
 import pdb
 
 @dataclass
@@ -103,6 +104,7 @@ class DynamicGSParser(DataParser):
         ) 
         self.scale_factor = self.config.scale_factor   
         self.config.depth_unit_scale_factor *= self.scale_factor
+        self._sam_img_predictor = get_image_predictor()
 
     def _generate_dataparser_outputs(self, split="train"):
         split_ids = self._train_ids if split == "train" else self._val_ids
@@ -176,7 +178,7 @@ class DynamicGSParser(DataParser):
         CONSOLE.print("Loading points from depth")
         downscale_factor = self.config.downscale_init_factor
 
-        step = 4
+        step = 2
         points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
             if points_info is None:
@@ -204,6 +206,8 @@ class DynamicGSParser(DataParser):
             current_rgb[depth_img > 1e-2] = current_points[depth_img > 1e-2, 3:6]
 
             flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
+            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15, f"{frame_num}")
+            generate_masks(self._sam_img_predictor, current_rgb, rectangles, f"{frame_num}.png")
             new_points = get_new_points(mapped_points, current_points, flow, depth_img)
             points_info = np.concatenate([points_info, new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")

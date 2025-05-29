@@ -2,6 +2,9 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
+import pdb
+
+
 visualization_dir = Path("/cluster/home/smorkva/workspace/vis_images")
 
 def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, vis_filename: str):
@@ -47,3 +50,71 @@ def visualize_flow(flow: np.ndarray, mapped_img: np.ndarray, current_img: np.nda
     plt.tight_layout()
     plt.savefig(test_dir / vis_filename, bbox_inches='tight')
     plt.close()
+
+def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, diff: np.ndarray, vis_filename: str):
+    test_dir = visualization_dir / "ssim"
+    test_dir.mkdir(exist_ok=True, parents=True)
+
+    _, axes = plt.subplots(1, 3, figsize=(20, 5))
+    axes[0].imshow(prev_img)
+    axes[0].set_title("Mapped Image")
+    axes[0].axis('off')
+
+    axes[1].imshow(current_img)
+    axes[1].set_title("Original Image")
+    axes[1].axis('off')
+
+    axes[2].imshow(255 * diff.astype(np.uint8), cmap='hot')
+    axes[2].set_title("Difference Image")
+    axes[2].axis('off')
+
+    plt.tight_layout()
+    plt.savefig(test_dir / vis_filename, bbox_inches='tight')
+    plt.close()
+
+
+def show_mask(mask, ax, random_color=False, borders = True):
+    if random_color:
+        color = np.concatenate([np.random.random(3), np.array([0.6])], axis=0)
+    else:
+        color = np.array([30/255, 144/255, 255/255, 0.6])
+    h, w = mask.shape[-2:]
+    mask = mask.astype(np.uint8)
+    mask_image =  mask.reshape(h, w, 1) * color.reshape(1, 1, -1)
+    if borders:
+        import cv2
+        contours, _ = cv2.findContours(mask,cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE) 
+        # Try to smooth contours
+        contours = [cv2.approxPolyDP(contour, epsilon=0.01, closed=True) for contour in contours]
+        mask_image = cv2.drawContours(mask_image, contours, -1, (1, 1, 1, 0.5), thickness=2) 
+    ax.imshow(mask_image)
+
+def show_points(coords, labels, ax, marker_size=375):
+    pos_points = coords[labels==1]
+    neg_points = coords[labels==0]
+    ax.scatter(pos_points[:, 0], pos_points[:, 1], color='green', marker='*', s=marker_size, edgecolor='white', linewidth=1.25)
+    ax.scatter(neg_points[:, 0], neg_points[:, 1], color='red', marker='*', s=marker_size, edgecolor='white', linewidth=1.25)   
+
+def show_box(box, ax):
+    x0, y0 = box[0], box[1]
+    w, h = box[2] - box[0], box[3] - box[1]
+    ax.add_patch(plt.Rectangle((x0, y0), w, h, edgecolor='green', facecolor=(0, 0, 0, 0), lw=2))    
+
+def save_masks(image, masks, scores, vis_filename, point_coords=None, input_boxes=None, input_labels=None, borders=True):
+    test_dir = visualization_dir / "segmentation"
+    test_dir.mkdir(exist_ok=True, parents=True)
+    plt.figure(figsize=(10, 10))
+    plt.imshow(image)
+    # pdb.set_trace()
+    for mask in masks:
+        mask = mask.squeeze(0) if mask.ndim != 2 else mask
+        show_mask(mask, plt.gca(), random_color=True)
+    if point_coords is not None:
+        assert input_labels is not None
+        show_points(point_coords, input_labels, plt.gca())
+    if input_boxes is not None:
+        for box in input_boxes:
+            # boxes
+            show_box(box, plt.gca())
+    plt.axis('off')
+    plt.savefig(test_dir / f"{vis_filename}.png", bbox_inches='tight')
