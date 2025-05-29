@@ -57,7 +57,10 @@ def generate_masks(segmentor: SAM2ImagePredictor, img: np.ndarray, rectangles: n
         segmentor.set_image(img)
         masks, scores, _ = segmentor.predict(box=rectangles, multimask_output=False)
 
+    masks = masks[scores > 0.9]
     masks = masks[np.newaxis, ...] if masks.ndim != 4 else masks
+    if masks.shape[1] == 0:
+        return []
     
     if vis_filename is not None:
         save_masks(img, masks, scores, vis_filename, input_boxes=rectangles, borders=True)

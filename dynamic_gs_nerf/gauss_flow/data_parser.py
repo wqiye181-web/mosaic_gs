@@ -199,18 +199,20 @@ class DynamicGSParser(DataParser):
 
             mapped_rgb, current_rgb = np.zeros_like(rgb_img), np.zeros_like(rgb_img)
 
-            valid_mask = (mapped_depth > 1e-2) & (depth_img > 1e-2)
-            unseen_regions = (mapped_depth < 1e-2) & (depth_img > 1e-2)
+            valid_mask = (mapped_depth > 1e-5) & (depth_img > 1e-5)
+            unseen_regions = (mapped_depth < 1e-5) & (depth_img > 1e-5)
             mapped_rgb[valid_mask] = mapped_points[valid_mask, 3:6]
             mapped_rgb[unseen_regions] = current_points[unseen_regions, 3:6]
-            current_rgb[depth_img > 1e-2] = current_points[depth_img > 1e-2, 3:6]
+            current_rgb[depth_img > 1e-5] = current_points[depth_img > 1e-5, 3:6]
 
             # flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
-            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15)
-            masks = generate_masks(self._sam_img_predictor, current_rgb, rectangles)
-            new_points = get_new_points_from_sam(mapped_points, current_points, masks, rectangles)
-
-            valid_new_points = new_points[depth_img > 1e-2].reshape(-1, 7)
+            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15, f"{frame_num}")
+            masks = generate_masks(self._sam_img_predictor, current_rgb, rectangles, f"{frame_num}")
+            if len(masks) != len(rectangles):
+                valid_new_points = mapped_points[mapped_depth > 1e-5].reshape(-1, 7)
+            else:
+                new_points = get_new_points_from_sam(mapped_points, current_points, masks, rectangles)
+                valid_new_points = new_points[depth_img > 1e-5].reshape(-1, 7)
             points_info = np.concatenate([points_info, valid_new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
