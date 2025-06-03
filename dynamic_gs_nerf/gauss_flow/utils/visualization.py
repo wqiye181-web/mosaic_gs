@@ -1,6 +1,11 @@
 from pathlib import Path
+import cv2
 import numpy as np
 import matplotlib.pyplot as plt
+
+import torch
+
+from cotracker.predictor import CoTrackerOnlinePredictor
 
 import pdb
 
@@ -25,43 +30,53 @@ def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, vis_filen
     plt.savefig(test_dir / vis_filename, bbox_inches='tight')
     plt.close()
 
-def visualize_flow(flow: np.ndarray, mapped_img: np.ndarray, current_img: np.ndarray, vis_filename: str):
+def visualize_flow(flow: np.ndarray, prev_img: np.ndarray, current_img: np.ndarray, valid_mask: np.ndarray, vis_filename: str):
     test_dir = visualization_dir / "flow"
     test_dir.mkdir(exist_ok=True, parents=True)
 
     h, w = flow.shape[:2]
     step = 4
-    y, x = np.mgrid[step//2:h:step, step//2:w:step].astype(int)
+    grid_mask = np.zeros((h, w), dtype=bool)
+    grid_mask[step//2:h:step, step//2:w:step] = True
+    valid_mask = valid_mask & grid_mask
 
+    y_indices, x_indices = np.mgrid[:h, :w].astype(int)
+    uv = np.stack((x_indices, y_indices), axis=-1)
+
+    x, y = uv[valid_mask].T
     fx, fy = flow[y, x, 0], flow[y, x, 1]  # Flow vectors
 
     # Plot with quiver
     _, axes = plt.subplots(1, 2, figsize=(20, 6))
 
-    axes[0].imshow(mapped_img.astype(np.uint8))
-    axes[0].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
-    axes[0].set_title("Mapped Image")
+    axes[0].imshow(prev_img.astype(np.uint8))
+    axes[0].set_title("Previous Image")
     axes[0].axis('off')
 
     axes[1].imshow(current_img.astype(np.uint8))
-    axes[1].set_title("Original Image")
+    axes[1].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
+    axes[1].set_title("Current Image")
     axes[1].axis('off')
 
     plt.tight_layout()
     plt.savefig(test_dir / vis_filename, bbox_inches='tight')
     plt.close()
 
-def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, diff: np.ndarray, vis_filename: str):
+def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, diff: np.ndarray, rectangles: np.ndarray, vis_filename: str):
     test_dir = visualization_dir / "ssim"
     test_dir.mkdir(exist_ok=True, parents=True)
 
+    copy_current_img = current_img.copy()
+    for rect in rectangles:
+        cv2.rectangle(copy_current_img, rect[:2], rect[2:], (0, 0, 255), 2)
+
     _, axes = plt.subplots(1, 3, figsize=(20, 5))
     axes[0].imshow(prev_img)
-    axes[0].set_title("Mapped Image")
+    axes[0].set_title("Previous Image")
     axes[0].axis('off')
 
-    axes[1].imshow(current_img)
-    axes[1].set_title("Original Image")
+    axes[1].imshow(copy_current_img)
+    axes[1].set_title("Current Image")
     axes[1].axis('off')
 
     axes[2].imshow(255 * diff.astype(np.uint8), cmap='hot')
@@ -100,7 +115,7 @@ def show_box(box, ax):
     w, h = box[2] - box[0], box[3] - box[1]
     ax.add_patch(plt.Rectangle((x0, y0), w, h, edgecolor='green', facecolor=(0, 0, 0, 0), lw=2))    
 
-def save_masks(image, masks, scores, vis_filename, point_coords=None, input_boxes=None, input_labels=None, borders=True):
+def save_masks(image, masks, vis_filename, point_coords=None, input_boxes=None, input_labels=None, borders=True):
     test_dir = visualization_dir / "segmentation"
     test_dir.mkdir(exist_ok=True, parents=True)
     plt.figure(figsize=(10, 10))
@@ -116,3 +131,19 @@ def save_masks(image, masks, scores, vis_filename, point_coords=None, input_boxe
             show_box(box, plt.gca())
     plt.axis('off')
     plt.savefig(test_dir / f"{vis_filename}.png", bbox_inches='tight')
+
+def get_cotracker_vis_dir() -> Path:
+    test_dir = visualization_dir / "cotracker"
+    test_dir.mkdir(exist_ok=True, parents=True)
+    return test_dir
+
+def save_cotracker_tracks(
+    cotracker_vis: CoTrackerOnlinePredictor,
+    video_chunk: torch.Tensor, 
+    tracks: torch.Tensor, 
+    visibility: torch.Tensor, 
+    vis_filename: str, 
+):
+    cotracker_vis.visualize(
+        video_chunk, tracks, visibility, query_frame=0, filename=vis_filename,
+    )

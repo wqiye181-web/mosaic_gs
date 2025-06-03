@@ -1,8 +1,16 @@
 import numpy as np
+from dataclasses import dataclass
 import pdb
 
-def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
-    height, width  = depth.shape
+@dataclass
+class CameraInfo:
+    cam2world: np.ndarray
+    K: np.ndarray
+    depth: np.ndarray
+
+
+def _map_depth_to_world(depth: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
+    height, width = depth.shape
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
 
     y_indices, x_indices = np.meshgrid(
@@ -10,11 +18,35 @@ def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.nda
         np.arange(width, dtype=np.float32),
         indexing='ij'
     )
-    index_grid = np.stack((x_indices - cx, y_indices - cy, np.ones_like(x_indices)), axis=-1)  # [W, H, 3]
+    index_grid = np.stack((x_indices - cx, y_indices - cy, np.ones_like(x_indices)), axis=-1)  # [H, W, 3]
     points_cam = (index_grid * depth[..., None] / np.array([fx, fy, 1], dtype=np.float32)).reshape((-1, 3))
-
     points_homogeneous = np.concatenate([points_cam, np.ones_like(points_cam[..., :1])], axis=-1)  # [H*W, 4]
     points3d = (points_homogeneous @ cam2world.T)[:, :3].astype(np.float32)
+    uv = np.stack((x_indices, y_indices), axis=-1)  # [H, W, 2]
+    valid_mask = (depth > 0) & ~np.isnan(depth)
+
+    return points3d, uv, valid_mask
+
+def _map_points_to_camera(points3d: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
+    world2cam = np.linalg.inv(cam2world)
+    points_homogeneous = np.concatenate([points3d, np.ones((points3d.shape[0], 1))], axis=-1)  # [N, 4]
+    points3d_cam = (points_homogeneous @ world2cam.T)[:, :3]
+
+    uv_hom = (K @ points3d_cam.T).T
+    uv_hom[:, 2] = np.where(uv_hom[:, 2] == 0, 1e-10, uv_hom[:, 2])  # Avoid division by zero
+    uv_map = uv_hom[:, :2] / uv_hom[:, 2:3]
+    return np.round(uv_map).astype(np.int32)
+
+def get_camera_flow(camera_t: CameraInfo, camera_t_1: CameraInfo) -> np.ndarray:
+    points3d, uv, valid_mask = _map_depth_to_world(
+        camera_t.depth, camera_t.cam2world, camera_t.K
+    )
+    uv_warped = _map_points_to_camera(points3d, camera_t_1.cam2world, camera_t_1.K)
+    camera_flow = uv - uv_warped.reshape(uv.shape)
+    return camera_flow, valid_mask
+
+def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
+    points3d = _map_depth_to_world(depth, cam2world, K)
 
     points_info = np.zeros((len(points3d), 7), np.float32)
     points_info[:, :6] = np.concatenate((points3d, rgb_img.reshape((-1, 3))), axis=-1)

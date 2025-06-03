@@ -8,3 +8,5 @@
 *images/
 *.png
 *.jpg
+
+submodules/co_tracker/

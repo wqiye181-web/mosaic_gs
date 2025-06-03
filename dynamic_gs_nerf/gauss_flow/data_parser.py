@@ -6,6 +6,7 @@ from typing import List, Literal, Tuple, Type
 import cv2
 import numpy as np
 import torch
+from torchvision.models.optical_flow import raft_large
 
 from nerfstudio.cameras import camera_utils
 from nerfstudio.cameras.cameras import Cameras, CameraType
@@ -14,9 +15,14 @@ from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.utils.io import load_from_json
 from nerfstudio.utils.rich_utils import CONSOLE
 
-from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv, get_new_points_from_sam
-from gauss_flow.utils.motion_flow import cv2_optical_flow, extract_difference_regions, generate_masks
+from cotracker.predictor import CoTrackerOnlinePredictor
+from cotracker.utils.visualizer import Visualizer
+
+from gauss_flow.utils.camera import map_depth_to_world, get_new_points, map_points_to_uv, get_new_points_from_sam, CameraInfo, get_camera_flow
+from gauss_flow.utils.motion_flow import cv2_optical_flow, extract_difference_regions, generate_masks, cotracker_optical_flow, get_flow_difference, raft_optical_flow
 from gauss_flow.models.sam2 import get_image_predictor
+from gauss_flow.utils.visualization import visualize_blurred, visualize_flow, save_masks, visualize_ssim_difference, get_cotracker_vis_dir
+
 import pdb
 
 @dataclass
@@ -69,6 +75,8 @@ class DynamicGSParserConfig(DataParserConfig):
     """The downscale factor for the images."""
     downscale_init_factor: int = 2
     """The downscale factor for the images during initialization."""
+    init_visualization: bool = True
+    """Whether to visualize the initialization process."""
     load_points_from_depth: bool = True
     """Whether to load initial 3d points from depth."""
     orientation_method: Literal["pca", "up", "vertical", "none"] = "up"
@@ -104,7 +112,11 @@ class DynamicGSParser(DataParser):
         ) 
         self.scale_factor = self.config.scale_factor   
         self.config.depth_unit_scale_factor *= self.scale_factor
+
         self._sam_img_predictor = get_image_predictor()
+        self._cotracker_predictor = torch.hub.load("facebookresearch/co-tracker", "cotracker3_online").to("cuda")
+        self._cotracker_vis = Visualizer(save_dir=get_cotracker_vis_dir(), pad_value=120, linewidth=3)
+        self._raft_predictor = raft_large(pretrained=True, progress=False).to("cuda").eval()
 
     def _generate_dataparser_outputs(self, split="train"):
         split_ids = self._train_ids if split == "train" else self._val_ids
@@ -178,45 +190,88 @@ class DynamicGSParser(DataParser):
         CONSOLE.print("Loading points from depth")
         downscale_factor = self.config.downscale_init_factor
 
+        # video: list[np.ndarray] = []
+        # pred_tracks, pred_visibility = None, None
+        # is_first_step = True
         step = 2
         points_info: np.ndarray | None = None
         for frame_num in range(step, len(img_filenames), step):
-            if points_info is None:
-                prev_rgb_img = _extract_downscaled_img(img_filenames[frame_num - step], downscale_factor)
-                prev_depth_img = _extract_downscaled_depth(depth_filenames[frame_num - step], downscale_factor)
-                prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
-                prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step, downscale_factor)
-                points_info = map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K)
+            prev_rgb_img = _extract_downscaled_img(img_filenames[frame_num - step], downscale_factor)
+            prev_depth_img = _extract_downscaled_depth(depth_filenames[frame_num - step], downscale_factor)
+            prev_depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
+            prev_cam2world, prev_K = _get_cams_matrices(cams, frame_num - step, downscale_factor)
+            # if points_info is None:
+            #     points_info = map_depth_to_world(prev_depth_img, prev_rgb_img, prev_cam2world, prev_K)
 
             rgb_img = _extract_downscaled_img(img_filenames[frame_num], downscale_factor)
-            cam2world, K = _get_cams_matrices(cams, frame_num, downscale_factor)
             depth_img = _extract_downscaled_depth(depth_filenames[frame_num], downscale_factor)
             depth_img *= self.config.depth_unit_scale_factor / self.scale_factor
+            cam2world, K = _get_cams_matrices(cams, frame_num, downscale_factor)
 
-            img_size = (rgb_img.shape[0], rgb_img.shape[1])
-            mapped_points, points_info, mapped_depth = map_points_to_uv(points_info, cam2world, K, img_size)
-            current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K).reshape(mapped_points.shape)
+            # img_size = (rgb_img.shape[0], rgb_img.shape[1])
+            # mapped_points, points_info, mapped_depth = map_points_to_uv(points_info, cam2world, K, img_size)
+            # current_points = map_depth_to_world(depth_img, rgb_img, cam2world, K).reshape(mapped_points.shape)
 
-            mapped_rgb, current_rgb = np.zeros_like(rgb_img), np.zeros_like(rgb_img)
+            # mapped_rgb, current_rgb = np.zeros_like(rgb_img), np.zeros_like(rgb_img)
 
-            valid_mask = (mapped_depth > 1e-5) & (depth_img > 1e-5)
-            unseen_regions = (mapped_depth < 1e-5) & (depth_img > 1e-5)
-            mapped_rgb[valid_mask] = mapped_points[valid_mask, 3:6]
-            mapped_rgb[unseen_regions] = current_points[unseen_regions, 3:6]
-            current_rgb[depth_img > 1e-5] = current_points[depth_img > 1e-5, 3:6]
+            # valid_mask = (mapped_depth > 1e-5) & (depth_img > 1e-5)
+            # unseen_regions = (mapped_depth < 1e-5) & (depth_img > 1e-5)
+            # mapped_rgb[valid_mask] = mapped_points[valid_mask, 3:6]
+            # mapped_rgb[unseen_regions] = current_points[unseen_regions, 3:6]
+            # current_rgb[depth_img > 1e-5] = current_points[depth_img > 1e-5, 3:6]
 
-            # flow = cv2_optical_flow(mapped_rgb, current_rgb, 19, f"{frame_num}.png")
-            rectangles = extract_difference_regions(mapped_rgb, current_rgb, 15, f"{frame_num}")
-            masks = generate_masks(self._sam_img_predictor, current_rgb, rectangles, f"{frame_num}")
-            if len(masks) != len(rectangles):
-                valid_new_points = mapped_points[mapped_depth > 1e-5].reshape(-1, 7)
-            else:
-                new_points = get_new_points_from_sam(mapped_points, current_points, masks, rectangles)
-                valid_new_points = new_points[depth_img > 1e-5].reshape(-1, 7)
-            points_info = np.concatenate([points_info, valid_new_points], axis=0)
+            camera_flow, valid_mask = get_camera_flow(CameraInfo(prev_cam2world, prev_K, prev_depth_img),
+                                                      CameraInfo(cam2world, K, depth_img)) 
+            optical_flow = raft_optical_flow(self._raft_predictor, prev_rgb_img, rgb_img, device="cuda")
+            motion_flow = optical_flow - camera_flow
+            motion_flow[~valid_mask] = 0
+            img_diff = get_flow_difference(motion_flow)
+            rectangles = extract_difference_regions(img_diff, prev_rgb_img, rgb_img)
+            masks = generate_masks(self._sam_img_predictor, rgb_img, rectangles)
+
+            if self.config.init_visualization:
+                vis_filename = f"{frame_num}"
+                # visualize_flow(optical_flow, prev_rgb_img, rgb_img, valid_mask, f"{vis_filename}_raft_flow.png")
+                # visualize_flow(camera_flow, prev_rgb_img, rgb_img, valid_mask, f"{vis_filename}_camera_flow.png")
+                visualize_flow(motion_flow, prev_rgb_img, rgb_img, valid_mask, f"{vis_filename}_motion_flow.png")
+                visualize_ssim_difference(prev_rgb_img, rgb_img, img_diff, rectangles, vis_filename)
+                if len(masks) > 0:
+                    save_masks(rgb_img, masks, vis_filename, input_boxes=rectangles, borders=True)
+                
+
+            # flow = cv2_optical_flow(mapped_rgb, current_rgb, 5, f"{frame_num}_flow.png")
+            # img_diff = get_flow_difference(flow)
+            # rectangles = extract_difference_regions(img_diff, mapped_rgb, current_rgb, f"{frame_num}")
+            # masks = generate_masks(self._sam_img_predictor, rgb_img, rectangles, f"{frame_num}")
+            # if len(masks) != len(rectangles):
+            #     valid_new_points = mapped_points[mapped_depth > 1e-5].reshape(-1, 7)
+            # else:
+            #     new_points = get_new_points_from_sam(mapped_points, current_points, masks, rectangles)
+            #     valid_new_points = new_points[depth_img > 1e-5].reshape(-1, 7)
+            # points_info = np.concatenate([points_info, valid_new_points], axis=0)
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
 
-        # points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)
+            # print(f"Cotracker step {self._cotracker_predictor.step}, processing frame {frame_num}/{len(img_filenames)}")
+            # if frame_num % self._cotracker_predictor.step == 0 and frame_num != 0:
+            #     pred_tracks, pred_visibility = cotracker_optical_flow(
+            #         self._cotracker_predictor, video[-self._cotracker_predictor.step * 2 :], is_first_step=is_first_step
+            #     )
+            #     is_first_step = False
+            # video.append(_extract_downscaled_img(img_filenames[frame_num], downscale_factor))
+
+        # pred_tracks, pred_visibility = cotracker_optical_flow(
+        #     self._cotracker_predictor,
+        #     video[-(frame_num % self._cotracker_predictor.step) - self._cotracker_predictor.step - 1 :],
+        #     is_first_step=is_first_step,
+        # )
+
+        # # points_info[:, 6] = np.logical_and(points_info[:, 6].astype(bool), points_info[:, 7] > 5).astype(np.int32)
+        # video = torch.tensor(np.stack(video), device="cuda").permute(
+        #     0, 3, 1, 2
+        # )[None]
+        # self._cotracker_vis.visualize(
+        #     video, pred_tracks, pred_visibility, query_frame=0
+        # )
         points = torch.from_numpy(points_info).to(torch.float32)
         print(f"Number of points: {len(points)}")
         return points[:, :3], points[:, 3:6].to(torch.uint8), points[:, 6:7]
