@@ -37,14 +37,6 @@ def _map_points_to_camera(points3d: np.ndarray, cam2world: np.ndarray, K: np.nda
     uv_map = uv_hom[:, :2] / uv_hom[:, 2:3]
     return np.round(uv_map).astype(np.int32)
 
-def get_camera_flow(camera_t: CameraInfo, camera_t_1: CameraInfo) -> np.ndarray:
-    points3d, uv, valid_mask = _map_depth_to_world(
-        camera_t.depth, camera_t.cam2world, camera_t.K
-    )
-    uv_warped = _map_points_to_camera(points3d, camera_t_1.cam2world, camera_t_1.K)
-    camera_flow = uv - uv_warped.reshape(uv.shape)
-    return camera_flow, valid_mask
-
 def map_depth_to_world(depth: np.ndarray, rgb_img: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
     points3d = _map_depth_to_world(depth, cam2world, K)
 

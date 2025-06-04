@@ -9,6 +9,8 @@ from gauss_flow.data_manager import ImageTimeDatamanager, ImageTimeDatamanagerCo
 from gauss_flow.data_parser import DynamicGSParserConfig
 from gauss_flow.model import GaussFlowModelConfig
 
+from gauss_flow.initialization.raft_initialization import RaftInitializationConfig
+
 gs_optimizers = {
     "means": {
         "optimizer": AdamOptimizerConfig(lr=1.6e-4, eps=1e-15),
@@ -125,7 +127,6 @@ GaussFlowNvidia = MethodSpecification(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
                 downscale_factor=1, 
-                load_points_from_depth=True, 
                 scale_factor=5.0,
             ),
         ),
@@ -154,9 +155,10 @@ GaussFlowRos = MethodSpecification(
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
+                initialization_config=RaftInitializationConfig(
+                    depth_unit_scale_factor=1.0 / 1000,
+                ),
                 downscale_factor=1, 
-                load_points_from_depth=True, 
-                depth_unit_scale_factor=1.0 / 1000, 
                 scale_factor=5.0,
                 should_rotate_orientation=False,
             ),

@@ -28,12 +28,6 @@ def cv2_optical_flow(prev_img: np.ndarray, next_img: np.ndarray, blur_factor: in
     return flow
 
 def raft_optical_flow(raft_predictor, prev_img: np.ndarray, next_img: np.ndarray, device: str) -> np.ndarray:
-    transforms = T.Compose(
-        [
-            T.ConvertImageDtype(torch.float32),
-            T.Normalize(mean=0.5, std=0.5),  # map [0, 1] into [-1, 1]
-        ]
-    )
     prev_tensor = transforms(torch.tensor(prev_img, device=device).permute(2, 0, 1)[None])
     next_tensor = transforms(torch.tensor(next_img, device=device).permute(2, 0, 1)[None])
     predicted_flows = raft_predictor(next_tensor, prev_tensor)[-1]
@@ -60,27 +54,6 @@ def get_dssim(prev_img: np.ndarray, next_img: np.ndarray, blur_factor: int) -> n
     diff[diff < threshold] = 0
     img_diff = (diff * 255).astype(np.uint8)
     return img_diff
-
-def get_flow_difference(flow: np.ndarray) -> np.ndarray:
-    flow_threshold = 3
-    flow_magnitude = np.round(np.linalg.norm(flow, axis=-1)).astype(np.uint8)
-    img_diff = np.zeros_like(flow_magnitude)
-    img_diff[flow_magnitude > flow_threshold] = flow_magnitude[flow_magnitude > flow_threshold]
-
-    return img_diff
-
-def extract_difference_regions(img_diff: np.ndarray, prev_img: np.ndarray, next_img: np.ndarray, vis_filename: str | None = None) -> np.ndarray:
-    contours, _ = cv2.findContours(img_diff, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    img_h, img_w = next_img.shape[:2]
-    rectangles = []
-    for cnt in contours:
-        countour_area = cv2.contourArea(cnt)
-        if countour_area > img_h * img_w * 0.02:
-            x, y, w, h = cv2.boundingRect(cnt)
-            rectangles.append([x, y, x + w, y + h])
-
-    return np.array(rectangles)
 
 def generate_masks(segmentor: SAM2ImagePredictor, img: np.ndarray, rectangles: np.ndarray, vis_filename: str | None = None) -> np.ndarray:
     if len(rectangles) == 0:
