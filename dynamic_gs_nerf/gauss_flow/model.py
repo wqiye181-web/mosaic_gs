@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import pdb
 from typing import List, Optional, Type, Union, Dict
 
 import torch
@@ -180,8 +181,8 @@ class GaussFlowModel(SplatfactoModel):
             rasterize_mode=self.config.rasterize_mode,
         )
 
-        flag_color = torch.ones(*colors_crop.shape, dtype=torch.float32, device=self.device)
-        flag_color[(self.gauss_params["flag"] == 1).flatten()] = torch.tensor([1., 0., 0.], device=self.device)
+        flag_color = self.gauss_params["flag"] / max(self.gauss_params["flag"].max(), 1)  # normalize to [0, 1]
+        flag_color = flag_color[:, None].squeeze(-1).expand(-1, 3)
 
         render_static, _, _ = rasterization(
             means=means_crop + means_diff,

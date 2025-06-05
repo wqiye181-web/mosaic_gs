@@ -1,15 +1,9 @@
 import torch
-from pathlib import Path
 import numpy as np
 import cv2
 
-from gauss_flow.utils.visualization import visualize_blurred, visualize_flow, save_masks, visualize_ssim_difference
 from skimage.metrics import structural_similarity as ssim
-from sam2.sam2_image_predictor import SAM2ImagePredictor
 from cotracker.predictor import CoTrackerOnlinePredictor
-
-from torchvision.utils import flow_to_image
-import torchvision.transforms as T
 
 import pdb
 
@@ -26,16 +20,6 @@ def cv2_optical_flow(prev_img: np.ndarray, next_img: np.ndarray, blur_factor: in
     )
 
     return flow
-
-def raft_optical_flow(raft_predictor, prev_img: np.ndarray, next_img: np.ndarray, device: str) -> np.ndarray:
-    prev_tensor = transforms(torch.tensor(prev_img, device=device).permute(2, 0, 1)[None])
-    next_tensor = transforms(torch.tensor(next_img, device=device).permute(2, 0, 1)[None])
-    predicted_flows = raft_predictor(next_tensor, prev_tensor)[-1]
-
-    with torch.no_grad():
-        predicted_flows = predicted_flows.squeeze().permute(1, 2, 0).cpu().numpy()
-
-    return predicted_flows
 
 def cotracker_optical_flow(co_tracker: CoTrackerOnlinePredictor, video_chunk: list[np.ndarray], is_first_step: int) -> np.ndarray:
     video_tensor = torch.tensor(np.stack([img for img in video_chunk], axis=0), device="cuda").permute(0, 3, 1, 2).float()[None]
@@ -55,16 +39,3 @@ def get_dssim(prev_img: np.ndarray, next_img: np.ndarray, blur_factor: int) -> n
     img_diff = (diff * 255).astype(np.uint8)
     return img_diff
 
-def generate_masks(segmentor: SAM2ImagePredictor, img: np.ndarray, rectangles: np.ndarray, vis_filename: str | None = None) -> np.ndarray:
-    if len(rectangles) == 0:
-        return []
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        segmentor.set_image(img)
-        masks, scores, _ = segmentor.predict(box=rectangles, multimask_output=False)
-
-    masks = masks[scores > 0.9]
-    masks = masks[np.newaxis, ...] if masks.ndim != 4 else masks
-    if masks.shape[1] == 0:
-        return []
-
-    return masks

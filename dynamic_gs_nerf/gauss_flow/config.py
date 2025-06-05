@@ -127,7 +127,7 @@ GaussFlowNvidia = MethodSpecification(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
                 downscale_factor=1, 
-                scale_factor=5.0,
+                scale_factor=2.0,
             ),
         ),
     ),
@@ -159,7 +159,7 @@ GaussFlowRos = MethodSpecification(
                     depth_unit_scale_factor=1.0 / 1000,
                 ),
                 downscale_factor=1, 
-                scale_factor=5.0,
+                scale_factor=1.0,
                 should_rotate_orientation=False,
             ),
         ),

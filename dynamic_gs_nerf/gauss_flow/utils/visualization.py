@@ -50,12 +50,12 @@ def visualize_flow(flow: np.ndarray, prev_img: np.ndarray, current_img: np.ndarr
     _, axes = plt.subplots(1, 2, figsize=(20, 6))
 
     axes[0].imshow(prev_img.astype(np.uint8))
-    axes[0].set_title("Previous Image")
+    axes[0].set_title("Current Image")
+    axes[0].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
     axes[0].axis('off')
 
     axes[1].imshow(current_img.astype(np.uint8))
-    axes[1].quiver(x, y, fx, fy, color='red', angles='xy', scale_units='xy', scale=1)
-    axes[1].set_title("Current Image")
+    axes[1].set_title("Next Image")
     axes[1].axis('off')
 
     plt.tight_layout()
@@ -66,19 +66,19 @@ def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, dif
     test_dir = visualization_dir / "ssim"
     test_dir.mkdir(exist_ok=True, parents=True)
 
-    copy_current_img = current_img.copy()
+    copy_prev_img = prev_img.copy()
     for rect in rectangles:
-        cv2.rectangle(copy_current_img, rect[:2], rect[2:], (0, 0, 255), 2)
+        cv2.rectangle(copy_prev_img, rect[:2], rect[2:], (0, 0, 255), 2)
 
     _, axes = plt.subplots(1, 3, figsize=(20, 5))
     axes[0].imshow(prev_img)
-    axes[0].set_title("Previous Image")
+    axes[0].set_title("Current Image")
     axes[0].axis('off')
 
-    axes[1].imshow(copy_current_img)
-    axes[1].set_title("Current Image")
+    axes[1].imshow(current_img)
+    axes[1].set_title("Next Image")
     axes[1].axis('off')
-
+    
     axes[2].imshow(255 * diff.astype(np.uint8), cmap='hot')
     axes[2].set_title("Difference Image")
     axes[2].axis('off')

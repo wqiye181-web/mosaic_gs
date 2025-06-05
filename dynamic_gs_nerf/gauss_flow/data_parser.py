@@ -88,7 +88,7 @@ class DynamicGSParser(DataParser):
     def _generate_dataparser_outputs(self, split="train"):
         split_ids = self._train_ids if split == "train" else self._val_ids
         time_ids = np.array([self._metadata_by_ids[frame].time_id for frame in split_ids])
-        image_filenames, depth_filenames, cams = self.process_frames(split_ids, time_ids)
+        image_filenames, depth_filenames, cams = self.process_frames(split_ids, time_ids, split)
      
         depth_unit_scale_factor = self.config.initialization_config.depth_unit_scale_factor
         metadata = {
@@ -260,7 +260,7 @@ class DynamicGSParser(DataParser):
         cam2worlds = np.stack(cam2worlds, axis=0)
         return torch.tensor(cam2worlds).float()
 
-    def process_frames(self, frame_names: List[str], time_ids: np.ndarray) -> Tuple[List, List, List]:
+    def process_frames(self, frame_names: List[str], time_ids: np.ndarray, split: str) -> Tuple[List, List, List]:
         """Read cameras and filenames from the name list.
 
         Args:
@@ -274,12 +274,14 @@ class DynamicGSParser(DataParser):
         cams: dict[str, list] = defaultdict(list)
         d = self.config.downscale_factor
 
+        org_img_dir = self.data / "rgb/1x"
         org_depth_dir = self.data / "depth/1x"
         should_load_depth = org_depth_dir.exists()
 
+        traget_img_dir = self.data / f"processed_rgb/{split}/{d}x"
         target_depth_dir = self.data / f"processed_depth/{d}x"
         for idx, frame in enumerate(frame_names):
-            image_filenames.append(self.data / f"rgb/{d}x/{frame}.png")
+            image_filenames.append(traget_img_dir / f"{frame}.jpg")
             if should_load_depth:
                 depth_filenames.append(target_depth_dir / f"{frame}.npy")
 
@@ -303,13 +305,13 @@ class DynamicGSParser(DataParser):
 
         if not image_filenames[0].exists():
             CONSOLE.print(f"downscale factor {d}x not exist, converting")
-            ori_h, ori_w = cv2.imread(str(self.data / f"rgb/1x/{frame_names[0]}.png")).shape[:2]
-            (self.data / f"rgb/{d}x").mkdir(exist_ok=True)
+            ori_h, ori_w = cv2.imread(org_img_dir / f"{frame_names[0]}.png").shape[:2]
+            traget_img_dir.mkdir(exist_ok=True, parents=True)
             h, w = ori_h // d, ori_w // d
             for frame in frame_names:
                 cv2.imwrite(
-                    str(self.data / f"rgb/{d}x/{frame}.png"),
-                    cv2.resize(cv2.imread(str(self.data / f"rgb/1x/{frame}.png")), (w, h)),
+                    traget_img_dir / f"{frame}.jpg",
+                    cv2.resize(cv2.imread(org_img_dir / f"{frame}.png"), (w, h)),
                 )
 
         if should_load_depth:
