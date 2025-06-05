@@ -9,7 +9,7 @@ from gauss_flow.data_manager import ImageTimeDatamanager, ImageTimeDatamanagerCo
 from gauss_flow.data_parser import DynamicGSParserConfig
 from gauss_flow.model import GaussFlowModelConfig
 
-from gauss_flow.initialization.raft_initialization import RaftInitializationConfig
+from gauss_flow.initialization.raft_initialization import RaftInitializationConfig, CV2InitializationConfig
 
 gs_optimizers = {
     "means": {
@@ -155,7 +155,7 @@ GaussFlowRos = MethodSpecification(
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
-                initialization_config=RaftInitializationConfig(
+                initialization_config=CV2InitializationConfig(
                     depth_unit_scale_factor=1.0 / 1000,
                 ),
                 downscale_factor=1, 

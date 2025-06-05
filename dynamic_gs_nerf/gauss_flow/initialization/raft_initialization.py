@@ -6,6 +6,7 @@ from typing import Type
 import cv2
 import numpy as np
 from scipy.spatial import cKDTree
+from sklearn.cluster import KMeans
 
 import torch
 from torchvision.models.optical_flow import raft_large
@@ -59,7 +60,11 @@ def _get_camera_flow(frame_t: FrameInfo, frame_t_1: FrameInfo) -> np.ndarray:
         frame_t.depth, frame_t.cam2world, frame_t.K
     )
     uv_warped = _map_points_to_camera(points3d, frame_t_1.cam2world, frame_t_1.K)
-    camera_flow = uv_warped.reshape(uv.shape) - uv
+    uv_warped = uv_warped.reshape(uv.shape)
+    camera_flow = uv_warped - uv
+
+    valid_mask = valid_mask & (uv_warped[..., 0] >= 0) & (uv_warped[..., 0] < frame_t_1.rgb_img.shape[1]) & \
+                 (uv_warped[..., 1] >= 0) & (uv_warped[..., 1] < frame_t_1.rgb_img.shape[0])
     return camera_flow, valid_mask, points3d
 
 @dataclass
@@ -72,15 +77,15 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Scale factor for depth values to match the unit scale of the scene."""
     downscale_factor: int = 2
     """The downscale factor for the images during initialization."""
-    frame_stride: int = 10
+    frame_stride: int = 2
     """Frame stride for processing images."""
-    flow_threshold: float = 5
+    flow_threshold: float = 0.008
     """Threshold for optical flow to consider a point as dynamic."""
-    segmentation_threshold: float = 0.9
+    segmentation_threshold: float = 0.7
     """Threshold for segmentation masks to consider a region as dynamic."""
     countour_area_threshold: float = 0.02
     """Threshold for contour area to consider a region as dynamic."""
-    proximity_threshold: float = 0.01
+    proximity_threshold: float = 0.02
     """Threshold for proximity to consider points new."""
     visualization: bool = True
     """Flag to enable visualization of the initialization process."""
@@ -138,36 +143,66 @@ class DepthInitialization(BaseInitialization):
         raise NotImplementedError("Optical flow extraction is not implemented in this base class. Please implement it in subclasses.")
 
     def _get_flow_difference(self, flow: np.ndarray) -> np.ndarray:
-        flow_threshold = self.config.flow_threshold
+        h, w = flow.shape[:2]
+        flow_threshold = (h ** 2 + w ** 2) ** 0.5 * self.config.flow_threshold
         flow_magnitude = np.round(np.linalg.norm(flow, axis=-1)).astype(np.uint8)
-        img_diff = np.zeros_like(flow_magnitude)
-        img_diff[flow_magnitude > flow_threshold] = flow_magnitude[flow_magnitude > flow_threshold]
+        img_diff = np.zeros_like(flow)
+        img_diff[flow_magnitude > flow_threshold] = flow[flow_magnitude > flow_threshold]
 
         return img_diff
+    
+    def _get_cluster_bounding_boxes(self, cluster_map: np.ndarray):
+        bboxes = []
+        cluster_ids = np.unique(cluster_map)
+        cluster_ids = cluster_ids[cluster_ids != -1]  # Exclude background/unlabeled
+
+        pad = 5
+        img_h, img_w = cluster_map.shape[:2]
+        min_area = img_h * img_w * self.config.countour_area_threshold
+        for cluster_id in cluster_ids:
+            contours, _ = cv2.findContours((cluster_map == cluster_id).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in contours:
+                countour_area = cv2.contourArea(cnt)
+                if countour_area > min_area:
+                    x, y, w, h = cv2.boundingRect(cnt)
+                    bboxes.append([x - pad, y - pad, x + w + pad, y + h + pad])
+
+        return np.array(bboxes)
 
     def _extract_difference_regions(self, img_diff: np.ndarray) -> np.ndarray:
-        contours, _ = cv2.findContours(img_diff, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
         img_h, img_w = img_diff.shape[:2]
-        rectangles = []
-        for cnt in contours:
-            countour_area = cv2.contourArea(cnt)
-            if countour_area > img_h * img_w * self.config.countour_area_threshold:
-                x, y, w, h = cv2.boundingRect(cnt)
-                rectangles.append([x, y, x + w, y + h])
+        cluster_map = -np.ones((img_h, img_w), dtype=np.int32)
+        fx, fy = img_diff[..., 0], img_diff[..., 1]
+        magnitude = np.linalg.norm(img_diff, axis=-1, keepdims=True)
+        valid_mask = (magnitude > 0).squeeze(-1)
+        if valid_mask.sum() == 0:
+            return cluster_map, np.array([])
 
-        return np.array(rectangles)
+        angles_deg = np.degrees(np.arctan2(fy, fx))[valid_mask]
+        min_angle = np.min(angles_deg)
+
+        hist, bin_edges = np.histogram(angles_deg, bins=5, range=(min_angle, min_angle + 360))
+        dominant_bins = np.where(hist > 50)[0]
+        n_clusters = len(dominant_bins)
+        if n_clusters == 0:
+            return cluster_map, np.array([])
+
+        flow_norm = (img_diff / (magnitude + 1e-6))[valid_mask]
+        flow_vectors = flow_norm.reshape(-1, 2)
+
+        kmeans = KMeans(n_clusters=n_clusters).fit(flow_vectors)
+        cluster_map[valid_mask] = kmeans.labels_
+
+        return cluster_map, self._get_cluster_bounding_boxes(cluster_map)
     
     def _get_dynamic_regions(self, motion_flow: np.ndarray, tracked_items: dict[int, np.ndarray] | None) -> np.ndarray:
         img_diff = self._get_flow_difference(motion_flow)
         if tracked_items is not None:
             for mask in tracked_items.values():
-                cv2_factor = 1.0 / self.config.downscale_factor
-                mask_downscaled = cv2.resize(mask[0].astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor)
-                img_diff[mask_downscaled > 0] = 0
+                img_diff[mask > 0] = 0
 
-        rectangles = self._extract_difference_regions(img_diff)
-        return img_diff, rectangles  
+        cluster_map, rectangles = self._extract_difference_regions(img_diff)
+        return cluster_map, rectangles  
 
     def _generate_masks(self, img: np.ndarray, rectangles: np.ndarray) -> np.ndarray:
         if len(rectangles) == 0:
@@ -197,9 +232,7 @@ class DepthInitialization(BaseInitialization):
         else:
             segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
             for ann_id, mask in tracked_items.items():
-                cv2_factor = 1.0 / self.config.downscale_factor
-                mask_downscaled = cv2.resize(mask[0].astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_)
-                segmented_mask[mask_downscaled] = ann_id
+                segmented_mask[mask] = ann_id
         points_info = np.concatenate([points3d[valid_mask.flatten()], 
                                       rgb_img[valid_mask].reshape(-1, 3), 
                                       segmented_mask[valid_mask].reshape(-1, 1)], axis=-1)
@@ -208,10 +241,28 @@ class DepthInitialization(BaseInitialization):
     def _get_updated_points(self, points_info: np.ndarray, frame_points_info: np.ndarray) -> np.ndarray:
         if points_info is None:
             return frame_points_info
-        tree = cKDTree(points_info[:, :3])
+        
         next_points3d = frame_points_info[:, :3]
-        distances, indices = tree.query(next_points3d, k=1)
+        
+        prev_segm_ids = np.unique(points_info[:, 6].astype(np.int32))
+        curr_segm_ids = np.unique(frame_points_info[:, 6].astype(np.int32))
+        new_segm_ids = np.setdiff1d(curr_segm_ids, prev_segm_ids)
+        if len(new_segm_ids) > 0:  
+            tree = cKDTree(points_info[:, :3])
+            _, indices = tree.query(next_points3d, k=1)
+            for segm_id in new_segm_ids:
+                segm_mask = frame_points_info[:, 6] == segm_id
+                segm_indices = indices[segm_mask]
+                points_info[segm_indices, 6] = segm_id
 
+        for segm_id in curr_segm_ids:
+            if segm_id == 0:
+                continue
+            segm_mask = points_info[:, 6] != segm_id
+            points_info = np.concatenate([points_info[segm_mask], frame_points_info[frame_points_info[:, 6] == segm_id]], axis=0)  
+
+        tree = cKDTree(points_info[:, :3])
+        distances, _ = tree.query(next_points3d, k=1)
         unseen_mask = distances > self.config.proximity_threshold
         unseen_points_info = frame_points_info[unseen_mask]
         if unseen_points_info.shape[0] == 0:
@@ -239,7 +290,7 @@ class DepthInitialization(BaseInitialization):
             img_diff, dynamic_regions = self._get_dynamic_regions(motion_flow, tracked_items=video_segments.get(frame_num))
             masks = self._generate_masks(curr_frame.rgb_img, dynamic_regions)
 
-            if len(masks) > 0:
+            if len(masks) > 0 and len(masks) == len(dynamic_regions):
                 for mask in masks:
                     _, out_obj_ids, out_mask_logits = self._sam_video_tracker.add_new_mask(
                         inference_state=inference_state,
@@ -249,21 +300,27 @@ class DepthInitialization(BaseInitialization):
                     )
                     ann_obj_id += 1
                 for out_frame_idx, out_obj_ids, out_mask_logits in self._sam_video_tracker.propagate_in_video(inference_state, start_frame_idx=frame_num):
+                    def downscale_mask(mask: np.ndarray) -> np.ndarray:
+                        cv2_factor = 1.0 / self.config.downscale_factor
+                        return cv2.resize(mask[0].astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_)
                     video_segments[out_frame_idx] = {
-                        out_obj_id: (out_mask_logits[i] > 0.0).cpu().numpy()
+                        out_obj_id: downscale_mask((out_mask_logits[i] > 0.0).cpu().numpy())
                         for i, out_obj_id in enumerate(out_obj_ids)
                     }
 
-            # dynamic_mask = self._get_dynamic_mask(curr_frame.rgb_img, masks)
             frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segments.get(frame_num), valid_mask)
             points_info = self._get_updated_points(points_info, frame_points_info)
 
             if self.config.visualization:
                 vis_filename = f"{frame_num}"
-                visualize_flow(motion_flow, curr_frame.rgb_img, next_frame.rgb_img, valid_mask, f"{vis_filename}_motion_flow.png")
-                visualize_ssim_difference(curr_frame.rgb_img, next_frame.rgb_img, img_diff, dynamic_regions, f"{vis_filename}_diff.png")
-                if len(masks) > 0:
-                    save_masks(curr_frame.rgb_img, masks, vis_filename, input_boxes=dynamic_regions, borders=True)
+                folder = "cv2"
+                visualize_flow(camera_flow, curr_frame.rgb_img, next_frame.rgb_img, valid_mask, f"{folder}/{vis_filename}_camera_flow.png")
+                visualize_flow(optical_flow, curr_frame.rgb_img, next_frame.rgb_img, valid_mask, f"{folder}/{vis_filename}_optical_flow.png")
+                visualize_flow(motion_flow, curr_frame.rgb_img, next_frame.rgb_img, valid_mask, f"{folder}/{vis_filename}_motion_flow.png")
+                visualize_ssim_difference(curr_frame.rgb_img, next_frame.rgb_img, img_diff, dynamic_regions, f"{folder}/{vis_filename}_diff.png")
+                video_segment = video_segments.get(frame_num)
+                if video_segment is not None:
+                    save_masks(curr_frame.rgb_img, video_segment.values(), f"{folder}/{vis_filename}.png", input_boxes=dynamic_regions, borders=True)
 
             curr_frame = next_frame
             print(f"Finished extracting {frame_num}/{len(img_filenames)}")
@@ -302,4 +359,28 @@ class RaftInitialization(DepthInitialization):
 
         predicted_flows = predicted_flows.squeeze().permute(1, 2, 0).cpu().numpy()
         return predicted_flows
+    
+@dataclass
+class CV2InitializationConfig(DepthInitializationConfig):
+    """RAFT initialization config"""
+
+    _target: Type = field(default_factory=lambda: CV2Initialization)
+    """_target: target class to instantiate"""
+
+
+class CV2Initialization(DepthInitialization):
+    """A class for extracting initial points using OpenCV optical flow."""
+
+    config: CV2InitializationConfig
+
+    def _get_optical_flow(self, curr_img: np.ndarray, next_img: np.ndarray) -> np.ndarray:
+        prev_gray = cv2.cvtColor(curr_img, cv2.COLOR_RGB2GRAY)
+        next_gray = cv2.cvtColor(next_img, cv2.COLOR_RGB2GRAY)
+        flow = cv2.calcOpticalFlowFarneback(
+            prev=prev_gray, next=next_gray,
+            flow=None, pyr_scale=0.5, levels=3, winsize=25,
+            iterations=3, poly_n=5, poly_sigma=1.2, flags=0
+        )
+
+        return flow
     

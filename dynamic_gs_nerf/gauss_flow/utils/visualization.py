@@ -31,8 +31,8 @@ def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, vis_filen
     plt.close()
 
 def visualize_flow(flow: np.ndarray, prev_img: np.ndarray, current_img: np.ndarray, valid_mask: np.ndarray, vis_filename: str):
-    test_dir = visualization_dir / "flow"
-    test_dir.mkdir(exist_ok=True, parents=True)
+    target_file = visualization_dir / "flow" / vis_filename
+    target_file.parent.mkdir(exist_ok=True, parents=True)
 
     h, w = flow.shape[:2]
     step = 4
@@ -47,7 +47,7 @@ def visualize_flow(flow: np.ndarray, prev_img: np.ndarray, current_img: np.ndarr
     fx, fy = flow[y, x, 0], flow[y, x, 1]  # Flow vectors
 
     # Plot with quiver
-    _, axes = plt.subplots(1, 2, figsize=(20, 6))
+    _, axes = plt.subplots(1, 2, figsize=(16, 6))
 
     axes[0].imshow(prev_img.astype(np.uint8))
     axes[0].set_title("Current Image")
@@ -59,19 +59,19 @@ def visualize_flow(flow: np.ndarray, prev_img: np.ndarray, current_img: np.ndarr
     axes[1].axis('off')
 
     plt.tight_layout()
-    plt.savefig(test_dir / vis_filename, bbox_inches='tight')
+    plt.savefig(target_file, bbox_inches='tight')
     plt.close()
 
-def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, diff: np.ndarray, rectangles: np.ndarray, vis_filename: str):
-    test_dir = visualization_dir / "ssim"
-    test_dir.mkdir(exist_ok=True, parents=True)
+def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, cluster_map: np.ndarray, rectangles: np.ndarray, vis_filename: str):
+    target_file = visualization_dir / "ssim" / vis_filename
+    target_file.parent.mkdir(exist_ok=True, parents=True)
 
     copy_prev_img = prev_img.copy()
     for rect in rectangles:
         cv2.rectangle(copy_prev_img, rect[:2], rect[2:], (0, 0, 255), 2)
 
     _, axes = plt.subplots(1, 3, figsize=(20, 5))
-    axes[0].imshow(prev_img)
+    axes[0].imshow(copy_prev_img)
     axes[0].set_title("Current Image")
     axes[0].axis('off')
 
@@ -79,12 +79,13 @@ def visualize_ssim_difference(prev_img: np.ndarray, current_img: np.ndarray, dif
     axes[1].set_title("Next Image")
     axes[1].axis('off')
     
-    axes[2].imshow(255 * diff.astype(np.uint8), cmap='hot')
-    axes[2].set_title("Difference Image")
+    normalized_cluster_map = (cluster_map - np.min(cluster_map)) / (np.max(cluster_map) - np.min(cluster_map))
+    axes[2].imshow(255 * normalized_cluster_map.astype(np.uint8), cmap='hot')
+    axes[2].set_title("Difference Clusters")
     axes[2].axis('off')
 
     plt.tight_layout()
-    plt.savefig(test_dir / vis_filename, bbox_inches='tight')
+    plt.savefig(target_file, bbox_inches='tight')
     plt.close()
 
 
@@ -116,12 +117,12 @@ def show_box(box, ax):
     ax.add_patch(plt.Rectangle((x0, y0), w, h, edgecolor='green', facecolor=(0, 0, 0, 0), lw=2))    
 
 def save_masks(image, masks, vis_filename, point_coords=None, input_boxes=None, input_labels=None, borders=True):
-    test_dir = visualization_dir / "segmentation"
-    test_dir.mkdir(exist_ok=True, parents=True)
+    target_file = visualization_dir / "segmentation" / vis_filename
+    target_file.parent.mkdir(exist_ok=True, parents=True)
     plt.figure(figsize=(10, 10))
     plt.imshow(image)
     for mask in masks:
-        show_mask(mask[0], plt.gca(), random_color=True)
+        show_mask(mask, plt.gca(), random_color=True)
     if point_coords is not None:
         assert input_labels is not None
         show_points(point_coords, input_labels, plt.gca())
@@ -130,7 +131,7 @@ def save_masks(image, masks, vis_filename, point_coords=None, input_boxes=None, 
             # boxes
             show_box(box, plt.gca())
     plt.axis('off')
-    plt.savefig(test_dir / f"{vis_filename}.png", bbox_inches='tight')
+    plt.savefig(target_file, bbox_inches='tight')
 
 def get_cotracker_vis_dir() -> Path:
     test_dir = visualization_dir / "cotracker"
