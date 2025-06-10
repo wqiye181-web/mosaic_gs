@@ -4,8 +4,6 @@ version = "0.0.1"
 
 dependencies = [
     "nerfstudio" # you may want to consider pinning the version, ie "nerfstudio==0.1.19"
-    "sam2"
-    "huggingface_hub"
 ]
 
 [tool.setuptools.packages.find]
