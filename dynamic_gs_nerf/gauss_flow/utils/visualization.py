@@ -10,7 +10,7 @@ from cotracker.predictor import CoTrackerOnlinePredictor
 import pdb
 
 
-visualization_dir = Path("/cluster/home/smorkva/workspace/vis_images")
+visualization_dir = Path("results/vis_images")
 
 def visualize_blurred(mapped_img: np.ndarray, current_img: np.ndarray, vis_filename: str):
     test_dir = visualization_dir / "blurred"

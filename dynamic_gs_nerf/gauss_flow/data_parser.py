@@ -22,7 +22,7 @@ import pdb
 @dataclass
 class MetadataInfo:
     time_id: int
-    camera_id: int
+    camera_id: int    
 
 def _load_metadata_info(data_dir: Path) -> Tuple[dict[str, MetadataInfo], list[str], list[str]]:
     """Load metadata info from json file.
