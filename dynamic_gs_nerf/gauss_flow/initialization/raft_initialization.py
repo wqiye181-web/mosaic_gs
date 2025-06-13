@@ -99,6 +99,52 @@ def _get_dssim(prev_img: np.ndarray, next_img: np.ndarray) -> np.ndarray:
     diff = 1 - ssim_val
     return diff
 
+def estimate_rigid_transform(P, Q):
+    """
+    Estimate 3D rigid transform (R, t) such that: Q ≈ R @ P + t
+
+    Parameters:
+        P: (N, 3) array of source 3D points
+        Q: (N, 3) array of destination 3D points
+
+    Returns:
+        R: (3, 3) rotation matrix
+        t: (3,) translation vector
+        T: (4, 4) transformation matrix
+    """
+    assert P.shape == Q.shape
+    N = P.shape[0]
+
+    # Step 1: Compute centroids
+    centroid_P = np.mean(P, axis=0)
+    centroid_Q = np.mean(Q, axis=0)
+
+    # Step 2: Center the points
+    P_centered = P - centroid_P
+    Q_centered = Q - centroid_Q
+
+    # Step 3: Compute covariance matrix
+    H = P_centered.T @ Q_centered
+
+    # Step 4: Compute SVD
+    U, S, Vt = np.linalg.svd(H)
+    R = Vt.T @ U.T
+
+    # Step 5: Handle reflection case (if det(R) = -1)
+    if np.linalg.det(R) < 0:
+        Vt[-1, :] *= -1
+        R = Vt.T @ U.T
+
+    # Step 6: Compute translation
+    t = centroid_Q - R @ centroid_P
+
+    # Step 7: Assemble 4x4 transformation matrix
+    T = np.eye(4)
+    T[:3, :3] = R
+    T[:3, 3] = t
+
+    return T
+
 @dataclass
 class DepthInitializationConfig(BaseInitializationConfig):
     """Basic initialization config"""
@@ -113,15 +159,15 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Frame stride for extracting initialization points."""
     video_stride: int = 10
     """Video stride for processing video frames."""
-    flow_threshold_scene: float = 0.01
+    flow_threshold_scene: float = 0.005
     """Video stride for processing video frames."""
     flow_threshold_img: float = 3
     """Threshold for optical flow to consider a point as dynamic."""
-    segmentation_threshold: float = 0.9
+    segmentation_threshold: float = 0.8
     """Threshold for segmentation masks to consider a region as dynamic."""
     countour_area_threshold: float = 0.02
     """Threshold for contour area to consider a region as dynamic."""
-    proximity_threshold: float = 0.02
+    proximity_threshold: float = 0.015
     """Threshold for proximity to consider points new."""
     visualization: bool = True
     """Flag to enable visualization of the initialization process."""
@@ -250,7 +296,7 @@ class DepthInitialization(BaseInitialization):
         ) -> np.ndarray:
         motion_flow_3d = next_points3d - curr_points3d
         scene_scale = np.linalg.norm(np.max(curr_points3d, axis=0) - np.min(curr_points3d, axis=0))
-        flow_threshold = scene_scale * self.config.flow_threshold_scene
+        flow_threshold = self.config.flow_threshold_scene
         flow_magnitude = np.linalg.norm(motion_flow_3d, axis=-1)
         dynamic_mask = flow_magnitude > flow_threshold
 
@@ -298,12 +344,13 @@ class DepthInitialization(BaseInitialization):
             segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
             for ann_id, mask in tracked_items.items():
                 segmented_mask[mask] = ann_id
+        # points_info = np.concatenate([points3d, 
         points_info = np.concatenate([points3d[valid_mask.flatten()], 
                                       rgb_img[valid_mask].reshape(-1, 3), 
                                       segmented_mask[valid_mask].reshape(-1, 1)], axis=-1)
         return points_info
     
-    def _get_updated_points(self, points_info: np.ndarray, frame_points_info: np.ndarray) -> np.ndarray:
+    def _get_updated_points_old(self, points_info: np.ndarray, frame_points_info: np.ndarray) -> np.ndarray:
         if points_info is None:
             return frame_points_info
         
@@ -323,6 +370,25 @@ class DepthInitialization(BaseInitialization):
             return points_info
 
         points_info = np.concatenate([points_info, unseen_points_info], axis=0)
+        return points_info
+    
+    def _get_updated_points(self, points_info: np.ndarray, frame_points_info: np.ndarray, transformations: dict[int, np.ndarray]) -> np.ndarray:
+        if points_info is None:
+            points_info = frame_points_info
+        else:
+            tree = cKDTree(points_info[:, :3])
+
+            next_points3d = frame_points_info[:, :3]
+            distances, _ = tree.query(next_points3d, k=1)
+            unseen_mask = distances > self.config.proximity_threshold
+            unseen_points_info = frame_points_info[unseen_mask]
+            points_info = np.concatenate([points_info, unseen_points_info], axis=0)
+
+        for ann_id, T in transformations.items():
+            mask = points_info[:, 6] == ann_id
+            points3d = points_info[mask, :3]
+            transformed_points3d = (T[:3, :3] @ points3d.T + T[:3, 3:]).T
+            points_info[mask, :3] = transformed_points3d
         return points_info
     
     def _propagate_in_video(self, inference_state, start_frame_idx: int, max_frame_num_to_track: int | None = None, reverse: bool = False) -> dict[int, dict]:
@@ -374,7 +440,7 @@ class DepthInitialization(BaseInitialization):
             visualize_flow(camera_flow, next_frame.rgb_img, curr_frame.rgb_img, valid_mask, f"{filename}_camera_flow.png")
             visualize_flow(motion_flow, current_img, warped_img, valid_mask, f"{filename}_motion_flow.png")
             if video_segment is not None:
-                save_masks(current_img.rgb_img, video_segment.values(), f"{filename}.png", input_boxes=dynamic_regions, borders=True)   
+                save_masks(current_img, video_segment.values(), f"{filename}.png", input_boxes=dynamic_regions, borders=True)   
 
         return masks
     
@@ -395,30 +461,44 @@ class DepthInitialization(BaseInitialization):
         curr_depth = curr_frame.depth[uv_curr_filtered[..., 1], uv_curr_filtered[..., 0]]
         next_depth = next_frame.depth[uv_next_filtered[..., 1], uv_next_filtered[..., 0]]
 
+        # add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth) & (np.abs(curr_depth - next_depth) < 0.05)
         add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth)
         curr_points3d = curr_points3d[add_valid_mask.flatten()]
         uv_curr_filtered = uv_curr_filtered[add_valid_mask]
         uv_next_filtered = uv_next_filtered[add_valid_mask]
-        curr_depth_filtered = curr_depth[add_valid_mask]
         next_depth_filtered = next_depth[add_valid_mask]
 
-        depth_consistency_mask = abs(curr_depth_filtered - next_depth_filtered) < 0.05
-        curr_points3d = curr_points3d[depth_consistency_mask]
-        uv_curr_filtered = uv_curr_filtered[depth_consistency_mask]
-        uv_next_filtered = uv_next_filtered[depth_consistency_mask]
-        next_depth_filtered = next_depth_filtered[depth_consistency_mask]
-        
         next_points3d, _ = _map_uv_to_world(uv_next_filtered, next_depth_filtered, next_frame.cam2world, next_frame.K)
+        
         img_diff, dynamic_regions, motion_flow_dense = self._get_dynamic_regions_3d(curr_points3d, next_points3d, video_segment, curr_frame, uv_curr_filtered)
         masks = self._generate_masks(curr_frame.rgb_img, dynamic_regions)
 
         if self.config.visualization:
             visualize_flow(optical_flow, curr_frame.rgb_img, next_frame.rgb_img, np.ones_like(valid_mask), f"{filename}_optical_flow.png")
             visualize_flow(motion_flow_dense, curr_frame.rgb_img, next_frame.rgb_img, np.ones_like(valid_mask), f"{filename}_motion_flow.png")
-            if video_segment is not None:
-                save_masks(curr_frame.rgb_img, video_segment.values(), f"{filename}.png", input_boxes=dynamic_regions, borders=True)   
 
-        return masks
+        return masks, (curr_points3d, next_points3d, uv_curr_filtered)
+    
+    def _extract_rigid_transformations(
+            self, 
+            curr_points3d: np.ndarray, 
+            next_points3d: np.ndarray,
+            video_segment: dict[int, np.ndarray] | None, 
+            uv_correspondence: np.ndarray
+        ) -> dict[int, np.ndarray]:
+        """Extract rigid transformations between two frames."""
+        if video_segment is None:
+            return {}
+        transfromations: dict[int, np.ndarray] = {}
+        for ann_id, seg_mask in video_segment.items():
+            points3d_mask = seg_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]]
+
+            curr_obj_points3d = curr_points3d[points3d_mask]
+            next_obj_points3d = next_points3d[points3d_mask]
+            
+            T = estimate_rigid_transform(curr_obj_points3d, next_obj_points3d)
+            transfromations[ann_id] = T
+        return transfromations
     
     def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
         curr_frame: FrameInfo | None = None
@@ -428,11 +508,12 @@ class DepthInitialization(BaseInitialization):
         video_segments = {}
         ann_obj_id = 1  # Initialize object ID for SAM tracker
         should_propogate = False
-        # first_frame = 150
-        # last_frame = 300
-        first_frame = 0
-        last_frame = 50
+        first_frame = 200
+        last_frame = 250
+        # first_frame = 0
+        # last_frame = 50
         # for frame_num in range(len(img_filenames) - 1):
+        points_by_frame: dict[int, tuple] = {}
         stride = self.config.frame_stride
         for frame_num in range(first_frame, last_frame, stride):
             if should_propogate and frame_num % self.config.video_stride == 0:
@@ -442,7 +523,11 @@ class DepthInitialization(BaseInitialization):
             if curr_frame is None:
                 curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num) 
             frame_info = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num + stride)
-            masks = self._extract_masks_3d(curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}")
+            # masks = self._extract_masks_prev(
+            #     curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}"
+            # )
+            masks, points_tuple = self._extract_masks_3d(curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}")
+            points_by_frame[frame_num] = points_tuple
 
             if len(masks) > 0:
                 for mask in masks:
@@ -458,23 +543,34 @@ class DepthInitialization(BaseInitialization):
                 should_propogate = True
             
             curr_frame = frame_info
-            print(f"Finished extracting segmentation {frame_num + 1}/{len(img_filenames)}")
+            print(f"Finished extracting segmentation {frame_num}/{len(img_filenames)}")
 
-        last_frame = frame_num
         # Reverse tracking to propogate all masks to the first frame
         if should_propogate:
-            video_segments.update(self._propagate_in_video(inference_state, last_frame, last_frame - first_frame, reverse=True))
+            start_propagation = last_frame - stride
+            video_segments.update(self._propagate_in_video(inference_state, start_propagation, start_propagation - first_frame, reverse=True))
         
         points_info: np.ndarray | None = None
-        for frame_num in range(first_frame, last_frame + 1, stride):
-            frame_info = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
-            points3d, _, valid_mask = _map_depth_to_world(
-                frame_info.depth, frame_info.cam2world, frame_info.K
-            )
+        for frame_num in range(first_frame, last_frame, stride):
+            points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
+
+            curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
+            # points3d, uv, valid_mask = _map_depth_to_world(
+            #     curr_frame.depth, curr_frame.cam2world, curr_frame.K
+            # )
             video_segment = video_segments.get(frame_num)
-            frame_points_info = self._get_frame_points(points3d, frame_info.rgb_img, video_segment, valid_mask)
-            points_info = self._get_updated_points(points_info, frame_points_info)
-            print(f"Finished extracting points {frame_num + 1}/{len(img_filenames)}")
+
+            h, w = curr_frame.rgb_img.shape[:2]
+            final_valid_mask = np.zeros((h, w), dtype=bool)
+            final_valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
+            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, final_valid_mask)
+            # frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, valid_mask)
+
+            transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
+            points_info = self._get_updated_points(points_info, frame_points_info, transformations)
+            if video_segment is not None:
+                save_masks(curr_frame.rgb_img, video_segment.values(), f"raft/{frame_num}.png", borders=True)   
+            print(f"Finished extracting points {frame_num}/{len(img_filenames)}")
         return points_info
 
     
