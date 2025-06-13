@@ -1,0 +1,6 @@
+[submodule "submodules/sam2"]
+	path = submodules/sam2
+	url = https://github.com/facebookresearch/sam2
+[submodule "submodules/co_tracker"]
+	path = submodules/co_tracker
+	url = https://github.com/facebookresearch/co-tracker.git

@@ -1,6 +1,16 @@
 .vscode/
 *__pycache__/
 *.egg-info/
+*.venv/
+
+*nerfstudio/
 
 *results/
+*outputs/
 *data/
+
+*images/
+*.png
+*.jpg
+
+submodules/co_tracker/
