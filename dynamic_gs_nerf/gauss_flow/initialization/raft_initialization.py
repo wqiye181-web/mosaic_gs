@@ -155,7 +155,7 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Scale factor for depth values to match the unit scale of the scene."""
     downscale_factor: int = 2
     """The downscale factor for the images during initialization."""
-    frame_stride: int = 5
+    frame_stride: int = 2
     """Frame stride for extracting initialization points."""
     video_stride: int = 10
     """Video stride for processing video frames."""
@@ -345,7 +345,7 @@ class DepthInitialization(BaseInitialization):
             for ann_id, mask in tracked_items.items():
                 segmented_mask[mask] = ann_id
         # points_info = np.concatenate([points3d, 
-        points_info = np.concatenate([points3d[valid_mask.flatten()], 
+        points_info = np.concatenate([points3d, 
                                       rgb_img[valid_mask].reshape(-1, 3), 
                                       segmented_mask[valid_mask].reshape(-1, 1)], axis=-1)
         return points_info
@@ -461,8 +461,8 @@ class DepthInitialization(BaseInitialization):
         curr_depth = curr_frame.depth[uv_curr_filtered[..., 1], uv_curr_filtered[..., 0]]
         next_depth = next_frame.depth[uv_next_filtered[..., 1], uv_next_filtered[..., 0]]
 
-        # add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth) & (np.abs(curr_depth - next_depth) < 0.05)
-        add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth)
+        add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth) & (np.abs(curr_depth - next_depth) < 0.05)
+        # add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth)
         curr_points3d = curr_points3d[add_valid_mask.flatten()]
         uv_curr_filtered = uv_curr_filtered[add_valid_mask]
         uv_next_filtered = uv_next_filtered[add_valid_mask]
@@ -508,10 +508,10 @@ class DepthInitialization(BaseInitialization):
         video_segments = {}
         ann_obj_id = 1  # Initialize object ID for SAM tracker
         should_propogate = False
-        first_frame = 200
-        last_frame = 250
-        # first_frame = 0
-        # last_frame = 50
+        # first_frame = 200
+        # last_frame = 250
+        first_frame = 0
+        last_frame = 50
         # for frame_num in range(len(img_filenames) - 1):
         points_by_frame: dict[int, tuple] = {}
         stride = self.config.frame_stride
