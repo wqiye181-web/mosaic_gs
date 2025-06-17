@@ -451,7 +451,6 @@ class DepthInitialization(BaseInitialization):
         optical_flow = self._get_optical_flow(curr_frame.rgb_img, next_frame.rgb_img)
         uv_next = uv_curr + optical_flow.reshape(uv_curr.shape)
         uv_next = np.round(uv_next).astype(np.int32)
-        uv_curr = np.round(uv_curr).astype(np.int32)
         valid_mask &= (uv_next[..., 0] >= 0) & (uv_next[..., 0] < next_frame.rgb_img.shape[1]) & \
                      (uv_next[..., 1] >= 0) & (uv_next[..., 1] < next_frame.rgb_img.shape[0])
         
