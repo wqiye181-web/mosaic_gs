@@ -20,7 +20,7 @@ def depth_from_disparity(disparity: np.ndarray, focal_length: float, baseline: f
 
 
 def map_uv_to_camera(uv: np.ndarray, depth: np.ndarray, K: np.ndarray) -> np.ndarray:
-    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    fx, fy, cx, cy = K
     index_grid = np.stack((uv[..., 0] - cx, uv[..., 1] - cy, np.ones_like(uv[..., 0])), axis=-1)  # [H, W, 3]
     points_cam = (index_grid * depth[..., None] / np.array([fx, fy, 1], dtype=np.float32)).reshape((-1, 3))
 
