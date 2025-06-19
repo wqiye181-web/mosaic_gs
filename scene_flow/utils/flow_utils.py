@@ -3,7 +3,7 @@ import numpy as np
 
 def project(Xs, intrinsics):
     """ Pinhole camera projection """
-    X, Y, Z = Xs[:,:,0], Xs[:,:,1], Xs[:,:,2]
+    X, Y, Z = Xs[...,0], Xs[...,1], Xs[...,2]
     fx, fy, cx, cy = intrinsics
 
     x = fx * (X / Z) + cx
