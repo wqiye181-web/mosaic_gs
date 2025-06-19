@@ -187,6 +187,23 @@ class VisVisualizer(BaseVisualizer):
         self.server.on_client_connect(self._set_camera)
         self._point_cloud = None
 
+    def cleanup(self):
+        """
+        Cleanup the visualizer resources.
+        This method should be overridden by subclasses if needed.
+        """
+        self._all_colors = []
+        self._all_points = []
+        self._current_frame = 0
+        if self._point_cloud is not None:
+            self._point_cloud.remove()
+            self._point_cloud = None       
+
+    def update_view_extrinsics(self, extrinsics: np.ndarray):
+        self._view_extrinsics = extrinsics 
+        for client in self.server.get_clients():
+            self._set_camera(client)
+
     def _set_camera(self, client: viser.ClientHandle):
         """
         Set the camera extrinsics for the visualizer.
