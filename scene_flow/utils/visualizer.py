@@ -81,7 +81,7 @@ class Open3DVisualizer(BaseVisualizer):
     def __init__(self, interactive: bool = False):
         super().__init__()
 
-        self.vis = o3d.visualization.Visualizer()
+        self.vis = o3d.visualization.VisualizerWithKeyCallback()
         self.vis.create_window()
         
         self._interactive = interactive
@@ -125,9 +125,14 @@ class Open3DVisualizer(BaseVisualizer):
         
         self.vis.poll_events()
         self.vis.update_renderer()
+        time.sleep(0.1)
 
         while not self._should_advance:
-            asyncio.sleep(0.1)
+            self.vis.poll_events()
+            self.vis.update_renderer()
+            time.sleep(0.1)
+
+        self._should_advance = not self._interactive  # Reset the flag if not in interactive mode
 
         
     def _update_visualization_2(self, points3d: np.ndarray, next_points3d: np.ndarray):

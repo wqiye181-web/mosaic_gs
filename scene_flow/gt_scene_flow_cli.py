@@ -121,12 +121,11 @@ def main():
     args = parser.parse_args()
     
     spring_dataset = SpringDataset(data_path=args.data)
-    # scene_vis: BaseVisualizer = Open3DVisualizer(interactive=args.interactive)
-    scene_vis: BaseVisualizer = VisVisualizer(max_frames=spring_dataset.num_images)
+    scene_vis: BaseVisualizer = Open3DVisualizer(interactive=args.interactive)
+    # scene_vis: BaseVisualizer = VisVisualizer(max_frames=spring_dataset.num_images)
 
     rendered_frames = []
-    # for frame_idx in range(0, spring_dataset.num_images):
-    for frame_idx in range(0, 10):
+    for frame_idx in range(0, spring_dataset.num_images):
         rgb_image, points3d, uv, flow_2d = spring_dataset.extract_scene_flow(frame_idx)
         scene_vis.add_new_frame(rgb_image, points3d, uv, flow_2d)
         if scene_vis.can_capture_screen:
