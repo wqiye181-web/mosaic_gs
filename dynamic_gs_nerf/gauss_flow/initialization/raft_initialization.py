@@ -280,7 +280,7 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Threshold for contour area to consider a region as dynamic."""
     proximity_threshold: float = 0.03
     """Threshold for proximity to consider points new."""
-    visualization: bool = True
+    visualization: bool = False
     """Flag to enable visualization of the initialization process."""
     device: str = "cuda"
     """Device to use for processing, e.g., 'cuda' or 'cpu'."""
@@ -432,16 +432,10 @@ class DepthInitialization(BaseInitialization):
             dynamic_mask = dynamic_mask | (mask[0].astype(np.bool_))
         return dynamic_mask
     
-    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, tracked_items: dict[int, np.ndarray] | None, valid_mask: np.ndarray) -> np.ndarray:
-        if tracked_items is None:
-            segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
-        else:
-            segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
-            for ann_id, mask in tracked_items.items():
-                segmented_mask[mask] = ann_id
+    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, combined_mask: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
         points_info = np.concatenate([points3d, 
                                       rgb_img[valid_mask].reshape(-1, 3), 
-                                      segmented_mask[valid_mask].reshape(-1, 1)], axis=-1)
+                                      combined_mask[valid_mask].reshape(-1, 1)], axis=-1)
         return points_info
     
     def _get_updated_points_old(self, points_info: np.ndarray, frame_points_info: np.ndarray) -> np.ndarray:
@@ -688,12 +682,18 @@ class DepthInitialization(BaseInitialization):
         return transfromations
 
     
-    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
+        downsampling_dir_name = img_filenames[0].parent.name
+        points_info_file: Path = data_dir / "points_info" / downsampling_dir_name / "points_info.npy"
+        if points_info_file.exists():
+            print(f"Points info already exists at {points_info_file}. Skipping initialization.")
+            return np.load(points_info_file)
+
         curr_frame: FrameInfo | None = None
         inference_state = self._sam_video_tracker.init_state(video_path=str(img_filenames[0].parent), 
                                                              offload_video_to_cpu=True)
 
-        video_segments = {}
+        video_segments: dict[int, dict]  = {}
         ann_obj_id = 1  # Initialize object ID for SAM tracker
         should_propogate = False
         points_by_frame: dict[int, tuple] = {}
@@ -704,8 +704,7 @@ class DepthInitialization(BaseInitialization):
 
         first_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, 0)
         curr_frame = first_frame
-        # for frame_num in range(0, len(img_filenames) - stride, stride):
-        for frame_num in range(0, 50, stride):
+        for frame_num in range(0, len(img_filenames) - stride, stride):
             if should_propogate and frame_num % self.config.video_stride == 0:
                 # Propagate the masks in the video
                 video_segments.update(self._propagate_in_video(inference_state, frame_num, self.config.video_stride - 1))
@@ -735,39 +734,51 @@ class DepthInitialization(BaseInitialization):
 
         # Reverse tracking to propogate all masks to the first frame
         if should_propogate:
-            video_segments.update(self._propagate_in_video(inference_state, frame_num, 50-frame_num))
+            video_segments.update(self._propagate_in_video(inference_state, frame_num, len(img_filenames)-frame_num))
             video_segments.update(self._propagate_in_video(inference_state, frame_num, reverse=True))
         
         if self.config.visualization:
             self._flow_vis.cleanup()
 
+        segmentation_dir = data_dir / "segmentation" / downsampling_dir_name
+        segmentation_dir.mkdir(parents=True, exist_ok=True)
         points_info: np.ndarray | None = None
-        # for frame_num in range(0, len(img_filenames) - stride, stride):
-        for frame_num in range(0, 50, stride):
-            points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
-
+        for frame_num in range(len(img_filenames)):
+            video_segment = video_segments.get(frame_num)
             curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
+            h, w = curr_frame.rgb_img.shape[:2]
+            combined_mask = np.zeros((h, w), dtype=np.uint8)
+            for ann_id, mask in video_segment.items():
+                combined_mask[mask] = ann_id
+
+            np.save(segmentation_dir / f"{img_filenames[frame_num].stem}.npy", combined_mask)
+            if frame_num % stride != 0 or frame_num >= len(img_filenames) - stride:
+                continue
             # points3d, uv, valid_mask = _map_depth_to_world(
             #     curr_frame.depth, curr_frame.cam2world, curr_frame.K
             # )
-            video_segment = video_segments.get(frame_num)
             # video_segment = self._correct_mask_based_on_depth(video_segment, curr_frame.depth)
 
-            h, w = curr_frame.rgb_img.shape[:2]
+
+            points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
             final_valid_mask = np.zeros((h, w), dtype=bool)
             final_valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
-            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, final_valid_mask)
+            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, combined_mask, final_valid_mask)
             # frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, valid_mask)
 
-            transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
-            # transformations = self._extract_rigid_transformations_ransac(points3d, next_points3d, video_segment, uv_correspondence)
+            # transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
+            transformations = self._extract_rigid_transformations_ransac(points3d, next_points3d, video_segment, uv_correspondence)
             points_info = self._get_updated_points(points_info, frame_points_info, transformations, first_frame.cam2world, first_frame.K, first_frame.rgb_img)
             # if video_segment is not None:
                 # save_masks(curr_frame.rgb_img, video_segment.values(), f"raft/{frame_num}.png", borders=True)   
+
             print(f"Finished extracting points {frame_num}/{len(img_filenames)}")
 
         if self.config.visualization:
             self._flow_vis.close()
+            
+        points_info_file.parent.mkdir(parents=True, exist_ok=True)
+        np.save(points_info_file, points_info)
         return points_info
 
     
@@ -865,7 +876,7 @@ class CoTrackerInitialization(DepthInitialization):
             grid_query_frame=self.config.grid_query_frame,
         )
     
-    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
         window_frames = []
         is_first_step = True
         for frame_num in range(len(img_filenames)):

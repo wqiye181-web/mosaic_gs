@@ -98,7 +98,7 @@ class DynamicGSParser(DataParser):
         }
         scene_box = None
         if split == "train":
-            points_info = self._initialization_method.get_init_points(image_filenames, depth_filenames, cams)
+            points_info = self._initialization_method.get_init_points(image_filenames, depth_filenames, cams, self.data)
             points_info = torch.from_numpy(points_info).to(torch.float32)
             points3D, points_rgb, points_flag = points_info[:, :3], points_info[:, 3:6].to(torch.uint8), points_info[:, 6:7]
             points3D = (

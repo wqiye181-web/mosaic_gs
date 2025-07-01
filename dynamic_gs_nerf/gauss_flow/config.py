@@ -36,6 +36,10 @@ gs_optimizers = {
         "scheduler": None,
     },
     "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
+    "seg_ids": {
+        "optimizer": AdamOptimizerConfig(lr=0),
+        "scheduler": None,
+    },
     "mean_deform": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
@@ -57,10 +61,6 @@ gs_optimizers = {
     },
     "lambda_b": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
-        "scheduler": None,
-    },
-    "flag": {
-        "optimizer": AdamOptimizerConfig(lr=0),
         "scheduler": None,
     },
     "camera_opt": {
