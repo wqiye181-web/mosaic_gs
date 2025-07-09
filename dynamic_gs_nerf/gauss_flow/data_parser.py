@@ -98,7 +98,8 @@ class DynamicGSParser(DataParser):
         }
         scene_box = None
         if split == "train":
-            points_info = self._initialization_method.get_init_points(image_filenames, depth_filenames, cams, self.data)
+            points_info, segmentation_filenames = self._initialization_method.get_init_points(image_filenames, depth_filenames, cams, self.data)
+            metadata["segmentation_filenames"] = segmentation_filenames
             points_info = torch.from_numpy(points_info).to(torch.float32)
             points3D, points_rgb, points_flag = points_info[:, :3], points_info[:, 3:6].to(torch.uint8), points_info[:, 6:7]
             points3D = (
@@ -118,7 +119,7 @@ class DynamicGSParser(DataParser):
             aa, bb = list(points3D.min(dim=0).values), list(points3D.max(dim=0).values)
             scene_box = SceneBox(
                 aabb=torch.tensor([aa, bb], dtype=torch.float32)
-            )
+            )            
         
         poses = torch.tensor(cams["camera_to_worlds"]).float()
         poses[:, 0:3, 1:3] *= -1
@@ -211,13 +212,13 @@ class DynamicGSParser(DataParser):
 
         if not image_filenames[0].exists():
             CONSOLE.print(f"downscale factor {d}x not exist, converting")
-            ori_h, ori_w = cv2.imread(org_img_dir / f"{frame_names[0]}.png").shape[:2]
+            ori_h, ori_w = cv2.imread(org_img_dir / f"{frame_names[0]}.jpg").shape[:2]
             traget_img_dir.mkdir(exist_ok=True, parents=True)
             h, w = ori_h // d, ori_w // d
             for frame in frame_names:
                 cv2.imwrite(
                     traget_img_dir / f"{frame}.jpg",
-                    cv2.resize(cv2.imread(org_img_dir / f"{frame}.png"), (w, h)),
+                    cv2.resize(cv2.imread(org_img_dir / f"{frame}.jpg"), (w, h)),
                 )
 
         if should_load_depth:

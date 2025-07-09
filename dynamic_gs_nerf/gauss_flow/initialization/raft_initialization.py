@@ -301,6 +301,11 @@ class DepthInitialization(BaseInitialization):
                                                                      mode="eval")
         self._flow_vis: VisVisualizer | None = None
 
+    
+    def _downscale_masks(self, masks_by_obj: dict[int, np.ndarray]) -> np.ndarray:
+        cv2_factor = 1.0 / self.config.downscale_factor
+        return {k: cv2.resize(v.astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_) for k, v in masks_by_obj.items()}
+
     def _extract_downscaled_img(self, filename: str):
         rgb_img = cv2.imread(filename, cv2.IMREAD_COLOR)
         rgb_img = cv2.cvtColor(rgb_img, cv2.COLOR_BGR2RGB)
@@ -432,7 +437,14 @@ class DepthInitialization(BaseInitialization):
             dynamic_mask = dynamic_mask | (mask[0].astype(np.bool_))
         return dynamic_mask
     
-    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, combined_mask: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
+    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, video_segment: dict[int, np.ndarray], uv_correspondence: np.ndarray) -> np.ndarray:
+        h, w = rgb_img.shape[:2]
+        combined_mask = np.zeros((h, w), dtype=np.uint8)
+        for ann_id, mask in video_segment.items():
+            combined_mask[mask] = ann_id
+        
+        valid_mask = np.zeros((h, w), dtype=bool)
+        valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
         points_info = np.concatenate([points3d, 
                                       rgb_img[valid_mask].reshape(-1, 3), 
                                       combined_mask[valid_mask].reshape(-1, 1)], axis=-1)
@@ -507,11 +519,8 @@ class DepthInitialization(BaseInitialization):
         for out_frame_idx, out_obj_ids, out_mask_logits in self._sam_video_tracker.propagate_in_video(
             inference_state, start_frame_idx=start_frame_idx, max_frame_num_to_track=max_frame_num_to_track, reverse=reverse
         ):
-            def downscale_mask(mask: np.ndarray) -> np.ndarray:
-                cv2_factor = 1.0 / self.config.downscale_factor
-                return cv2.resize(mask[0].astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_)
             video_segments[out_frame_idx] = {
-                out_obj_id: downscale_mask((out_mask_logits[i] > 0.0).cpu().numpy())
+                out_obj_id: (out_mask_logits[i] > 0.0).cpu().numpy()[0]
                 for i, out_obj_id in enumerate(out_obj_ids)
             }
         return video_segments
@@ -642,12 +651,10 @@ class DepthInitialization(BaseInitialization):
             self, 
             curr_points3d: np.ndarray, 
             next_points3d: np.ndarray,
-            video_segment: dict[int, np.ndarray] | None, 
+            video_segment: dict[int, np.ndarray], 
             uv_correspondence: np.ndarray
         ) -> dict[int, np.ndarray]:
         """Extract rigid transformations between two frames using RANSAC."""
-        if video_segment is None:
-            return {}
         transfromations: dict[int, np.ndarray] = {}
         for ann_id, seg_mask in video_segment.items():
             points3d_mask = seg_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]]
@@ -682,12 +689,16 @@ class DepthInitialization(BaseInitialization):
         return transfromations
 
     
+    # TODO: refactor the way how I process segmentation files
     def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
         downsampling_dir_name = img_filenames[0].parent.name
+
+        segmentation_dir = data_dir / "segmentation" / downsampling_dir_name
+        segmentation_dir.mkdir(parents=True, exist_ok=True)
         points_info_file: Path = data_dir / "points_info" / downsampling_dir_name / "points_info.npy"
         if points_info_file.exists():
             print(f"Points info already exists at {points_info_file}. Skipping initialization.")
-            return np.load(points_info_file)
+            return np.load(points_info_file), sorted(str(path) for path in segmentation_dir.glob("*.npy"))
 
         curr_frame: FrameInfo | None = None
         inference_state = self._sam_video_tracker.init_state(video_path=str(img_filenames[0].parent), 
@@ -713,7 +724,9 @@ class DepthInitialization(BaseInitialization):
             # masks = self._extract_masks_prev(
             #     curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}"
             # )
-            masks, points_tuple = self._extract_masks_3d(curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}")
+            video_segment = video_segments.get(frame_num, {})
+            video_segment = self._downscale_masks(video_segment)
+            masks, points_tuple = self._extract_masks_3d(curr_frame, frame_info, video_segment, f"raft/{frame_num}")
             points_by_frame[frame_num] = points_tuple
 
             if len(masks) > 0:
@@ -740,30 +753,32 @@ class DepthInitialization(BaseInitialization):
         if self.config.visualization:
             self._flow_vis.cleanup()
 
-        segmentation_dir = data_dir / "segmentation" / downsampling_dir_name
-        segmentation_dir.mkdir(parents=True, exist_ok=True)
+        segmentation_filenames: list[str] = []
         points_info: np.ndarray | None = None
         for frame_num in range(len(img_filenames)):
-            video_segment = video_segments.get(frame_num)
-            curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
-            h, w = curr_frame.rgb_img.shape[:2]
+            video_segment = video_segments.get(frame_num, {})
+            h, w = cams["height"][frame_num], cams["width"][frame_num]
             combined_mask = np.zeros((h, w), dtype=np.uint8)
+
             for ann_id, mask in video_segment.items():
                 combined_mask[mask] = ann_id
 
-            np.save(segmentation_dir / f"{img_filenames[frame_num].stem}.npy", combined_mask)
+            seg_filename = segmentation_dir / f"{img_filenames[frame_num].stem}.npy"
+            np.save(seg_filename, combined_mask)
+            
+            segmentation_filenames.append(str(seg_filename))
             if frame_num % stride != 0 or frame_num >= len(img_filenames) - stride:
                 continue
+
+            video_segment = self._downscale_masks(video_segment)
             # points3d, uv, valid_mask = _map_depth_to_world(
             #     curr_frame.depth, curr_frame.cam2world, curr_frame.K
             # )
             # video_segment = self._correct_mask_based_on_depth(video_segment, curr_frame.depth)
 
-
+            curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
             points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
-            final_valid_mask = np.zeros((h, w), dtype=bool)
-            final_valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
-            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, combined_mask, final_valid_mask)
+            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, uv_correspondence)
             # frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, valid_mask)
 
             # transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
@@ -779,7 +794,7 @@ class DepthInitialization(BaseInitialization):
             
         points_info_file.parent.mkdir(parents=True, exist_ok=True)
         np.save(points_info_file, points_info)
-        return points_info
+        return points_info, segmentation_filenames
 
     
 @dataclass

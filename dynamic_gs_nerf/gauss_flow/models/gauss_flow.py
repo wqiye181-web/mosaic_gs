@@ -13,7 +13,7 @@ def get_dddm_params(
         # name, value, lr
         "mean_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, mean_dims)),
         "quat_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, quat_dims)),
-        "color_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, 3 * (sh_degree + 1) ** 2)),
+        # "color_deform": torch.nn.Parameter(torch.zeros(num_points, pol_degree + fourier_degree*2, 3 * (sh_degree + 1) ** 2)),
         "lambda_s": torch.nn.Parameter(torch.ones(num_points, 1)),
         "lambda_b": torch.nn.Parameter(torch.zeros(num_points, 1)),
     }

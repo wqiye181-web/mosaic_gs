@@ -11,6 +11,15 @@ from gauss_flow.model import GaussFlowModelConfig
 
 from gauss_flow.initialization.raft_initialization import RaftInitializationConfig, CV2InitializationConfig, CoTrackerInitializationConfig
 
+steps_per_eval_image = 500
+steps_per_eval_batch = 0
+steps_per_save = 15000
+steps_per_eval_all_images = 4000
+max_num_iterations = 30000   
+save_only_latest_checkpoint = False
+start_paused = False
+vis="viewer+tensorboard"
+
 gs_optimizers = {
     "means": {
         "optimizer": AdamOptimizerConfig(lr=1.6e-4, eps=1e-15),
@@ -37,6 +46,10 @@ gs_optimizers = {
     },
     "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
     "seg_ids": {
+        "optimizer": AdamOptimizerConfig(lr=0),
+        "scheduler": None,
+    },
+    "punished": {
         "optimizer": AdamOptimizerConfig(lr=0),
         "scheduler": None,
     },
@@ -77,14 +90,6 @@ gs_optimizers = {
     },
 }
 
-steps_per_eval_image = 100
-steps_per_eval_batch = 0
-steps_per_save = 5000
-steps_per_eval_all_images = 5000
-max_num_iterations = 30000   
-save_only_latest_checkpoint = False
-start_paused = True
-
 GaussFlow = MethodSpecification(
   config=TrainerConfig(
     method_name="gauss_flow",
@@ -109,10 +114,9 @@ GaussFlow = MethodSpecification(
   description="Custom description",
 )
 
-
-GaussFlowNvidia = MethodSpecification(
+GF_NV_default = MethodSpecification(
   config=TrainerConfig(
-    method_name="gauss_flow_nvidia",
+    method_name="gf_nv_default",
     save_only_latest_checkpoint=save_only_latest_checkpoint,
     steps_per_eval_image=steps_per_eval_image,
     steps_per_eval_batch=steps_per_eval_batch,
@@ -122,7 +126,7 @@ GaussFlowNvidia = MethodSpecification(
     start_paused=start_paused,
     mixed_precision=False,
     pipeline=CustomPipelineConfig(
-        model=GaussFlowModelConfig(),
+        model=GaussFlowModelConfig(is_default=True),
         datamanager=ImageTimeDatamanagerConfig(
             _target=ImageTimeDatamanager,
             dataparser=DynamicGSParserConfig(
@@ -133,7 +137,35 @@ GaussFlowNvidia = MethodSpecification(
     ),
     optimizers=gs_optimizers,
     viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
-    vis="viewer+tensorboard",
+    vis=vis,
+  ),
+  description="Custom description",
+)
+
+GF_NV_segmentation = MethodSpecification(
+  config=TrainerConfig(
+    method_name="gf_nv_segmentation",
+    save_only_latest_checkpoint=save_only_latest_checkpoint,
+    steps_per_eval_image=steps_per_eval_image,
+    steps_per_eval_batch=steps_per_eval_batch,
+    steps_per_save=steps_per_save,
+    steps_per_eval_all_images=steps_per_eval_all_images,
+    max_num_iterations=max_num_iterations,
+    start_paused=start_paused,
+    mixed_precision=False,
+    pipeline=CustomPipelineConfig(
+        model=GaussFlowModelConfig(is_default=False),
+        datamanager=ImageTimeDatamanagerConfig(
+            _target=ImageTimeDatamanager,
+            dataparser=DynamicGSParserConfig(
+                downscale_factor=1, 
+                scale_factor=2.0,
+            ),
+        ),
+    ),
+    optimizers=gs_optimizers,
+    viewer=ViewerConfig(num_rays_per_chunk=1 << 15),
+    vis=vis,
   ),
   description="Custom description",
 )
