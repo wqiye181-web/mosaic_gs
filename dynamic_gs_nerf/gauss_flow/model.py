@@ -13,21 +13,23 @@ from torch.nn import Parameter
 from torchmetrics.image import PeakSignalNoiseRatio
 from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 from pytorch_msssim import MS_SSIM
-from sklearn.neighbors import NearestNeighbors
 from torchvision.transforms.functional import gaussian_blur
+
 
 try:
     from gsplat.rendering import rasterization
-    from gsplat.strategy import DefaultStrategy
+    from gauss_flow.custom_strategy import CustomStrategy
 except ImportError:
     print("Please install gsplat>=1.0.0")
 from pytorch_msssim import SSIM
 import faiss
 
+from nerfstudio.engine.optimizers import Optimizers
 from nerfstudio.cameras.camera_optimizers import CameraOptimizer
 from nerfstudio.cameras.cameras import Cameras
 from nerfstudio.data.scene_box import OrientedBox
 from nerfstudio.model_components.lib_bilagrid import BilateralGrid, color_correct
+from nerfstudio.engine.callbacks import TrainingCallback, TrainingCallbackAttributes, TrainingCallbackLocation
 from nerfstudio.cameras.cameras import Cameras
 from nerfstudio.utils.rich_utils import CONSOLE
 from nerfstudio.model_components.lib_bilagrid import color_correct
@@ -64,16 +66,28 @@ class OptimizationMode(Enum):
     
 
 @dataclass
+class StrategyConfig:
+    warmup_length: int = 500
+    refine_every: int = 100
+    resolution_schedule: int = 3000
+    stop_split_at: int = 5_000
+    max_num_iterations: int = 30_000
+
+
+@dataclass
 class GaussFlowModelConfig(SplatfactoModelConfig):
     _target: Type = field(default_factory=lambda: GaussFlowModel)
 
     background_color: Literal["random", "black", "white"] = "black"
     use_scale_regularization: bool = True
 
-    # strategy
-    stop_split_at: int = 5_000
-    dynamic_start_step: int = 0
-    combined_start_step: int = 0
+    static_strategy_config: StrategyConfig = field(default_factory=lambda: StrategyConfig(
+        warmup_length=400,
+        resolution_schedule=1500,
+        stop_split_at=3000,
+        max_num_iterations=5000
+    ))
+    dynamic_strategy_config: StrategyConfig = field(default_factory=StrategyConfig)
 
     sh_degree: int = 0
     output_depth_during_training: bool = True
@@ -98,7 +112,6 @@ class GaussFlowModel(SplatfactoModel):
 
         self._eps = 0.1 / max_time_t
         self._additional_loss = 0
-        self.step = 0
 
     def _get_init_colors(self, num_points: int) -> tuple[torch.nn.Parameter, torch.nn.Parameter]:
         dim_sh = num_sh_bases(self.config.sh_degree)
@@ -148,8 +161,8 @@ class GaussFlowModel(SplatfactoModel):
                 grid_W=self.config.grid_shape[2],
             )
 
-    def _create_strategy(self, scene_scale) -> tuple[DefaultStrategy, dict]:
-        strategy = DefaultStrategy(
+    def _create_strategy(self, scene_scale, strategy_config: StrategyConfig) -> tuple[CustomStrategy, dict]:
+        strategy = CustomStrategy(
             prune_opa=self.config.cull_alpha_thresh,
             grow_grad2d=self.config.densify_grad_thresh,
             grow_scale3d=self.config.densify_size_thresh,
@@ -157,11 +170,11 @@ class GaussFlowModel(SplatfactoModel):
             prune_scale3d=self.config.cull_scale_thresh,
             prune_scale2d=self.config.cull_screen_size,
             refine_scale2d_stop_iter=self.config.stop_screen_size_at,
-            refine_start_iter=self.config.warmup_length,
-            refine_stop_iter=self.config.stop_split_at,
-            reset_every=self.config.reset_alpha_every * self.config.refine_every,
-            refine_every=self.config.refine_every,
-            pause_refine_after_reset=self.num_train_data + self.config.refine_every,
+            refine_start_iter=strategy_config.warmup_length,
+            refine_stop_iter=strategy_config.stop_split_at,
+            reset_every=self.config.reset_alpha_every * strategy_config.refine_every,
+            refine_every=strategy_config.refine_every,
+            pause_refine_after_reset=self.num_train_data + strategy_config.refine_every,
             absgrad=self.config.use_absgrad,
             revised_opacity=False,
             verbose=True,
@@ -186,24 +199,33 @@ class GaussFlowModel(SplatfactoModel):
 
         features_dc, features_rest = self._get_init_colors(num_points)
         seg_ids = self._get_init_segmentation(num_points)
+        dynamic_mask = (seg_ids != 0).flatten()
 
         self.gauss_params = torch.nn.ParameterDict(
             {
-                "means": means,
-                "scales": scales,
-                "quats": quats,
-                "features_dc": features_dc,
-                "features_rest": features_rest,
-                "opacities": opacities,
-                "seg_ids": seg_ids,
-                "punished": torch.nn.Parameter(torch.zeros(num_points, 1)),
+                "means": means[~dynamic_mask],
+                "scales": scales[~dynamic_mask],
+                "quats": quats[~dynamic_mask],
+                "features_dc": features_dc[~dynamic_mask],
+                "features_rest": features_rest[~dynamic_mask],
+                "opacities": opacities[~dynamic_mask],
             }
         )
 
         # TODO: only store dynamic parameters for dynamic gaussians
-        # dddm_params = get_dddm_params((seg_ids != 0).sum().item(), self.config.sh_degree)
-        dddm_params = get_dddm_params(self.num_points, self.config.sh_degree)
-        self.gauss_params.update(dddm_params)
+        dddm_params = get_dddm_params(dynamic_mask.sum().item(), self.config.sh_degree)
+        self.dynamic_params = torch.nn.ParameterDict(
+            {
+                "d_means": means[dynamic_mask],
+                "d_scales": scales[dynamic_mask],
+                "d_quats": quats[dynamic_mask],
+                "d_features_dc": features_dc[dynamic_mask],
+                "d_features_rest": features_rest[dynamic_mask],
+                "d_opacities": opacities[dynamic_mask],
+                "seg_ids": seg_ids[dynamic_mask],
+            }
+        )
+        self.dynamic_params.update(dddm_params)
         self._init_advanced_tools()
 
         self.psnr = PeakSignalNoiseRatio(data_range=1.0)
@@ -214,65 +236,78 @@ class GaussFlowModel(SplatfactoModel):
         self.scene_scale = self.scene_box.get_diagonal_length().item()
 
         # Strategy for GS densification
-        self.strategy, self.strategy_state = self._create_strategy(self.scene_scale)
-        self.all_strategy, self.all_strategy_state = self._create_strategy(self.scene_scale)
-        self.all_step = 0
+        self.strategy, self.strategy_state = self._create_strategy(self.scene_scale, self.config.static_strategy_config)
+        self.dynamic_strategy, self.dynamic_strategy_state = self._create_strategy(self.scene_scale, self.config.dynamic_strategy_config)
+        self.static_step = 0
+        self.dynamic_step = 0
         self.segmentation_image = None
+    
+    @property
+    def optimization_mode(self) -> OptimizationMode:
+        """Returns the current optimization mode based on the step."""
+        if self.static_step < self.config.static_strategy_config.max_num_iterations:           
+            return OptimizationMode.STATIC
+        return OptimizationMode.DYNAMIC
 
-    @property
-    def segmentation_ids(self) -> torch.Tensor:
-        """Returns the segmentation ids of the gaussians."""
-        if "seg_ids" in self.gauss_params:
-            return self.gauss_params["seg_ids"]
+    def step_cb(self, optimizers: Optimizers, step):
+        if self.optimization_mode == OptimizationMode.DYNAMIC:
+            self.dynamic_step = step - self.static_step
+            self.step = self.dynamic_step
         else:
-            return torch.ones(self.num_points, dtype=torch.int64, device=self.device)
-        
-    @property
-    def num_classes(self) -> int:
-        return self.segmentation_ids.max().item() + 1
+            self.static_step = step
+            self.step = step
+        self.optimizers = optimizers.optimizers
 
     def step_post_backward(self, step):
-        assert step == (self.step + self.all_step)
+        assert step == (self.static_step + self.dynamic_step)
 
-        if self.optimization_mode != OptimizationMode.STATIC:
+        if self.optimization_mode == OptimizationMode.STATIC:
+            mask = torch.ones(self.gauss_params["means"].shape[0], dtype=torch.bool, device=self.device)
             self.strategy.step_post_backward(
                 params=self.gauss_params,
                 optimizers=self.optimizers,
                 state=self.strategy_state,
-                step=self.step,
+                step=self.static_step,
                 info=self.info,
+                mask=mask,
                 packed=False,
             )
         else:
-            self.all_strategy.step_post_backward(
-                params=self.gauss_params,
+            # num_static_points = self.gauss_params["means"].shape[0]
+            # num_dynamic_points = self.dynamic_params["d_means"].shape[0]
+            # mask = torch.ones(num_static_points + num_dynamic_points, dtype=torch.bool, device=self.device)
+            # mask[:num_static_points] = False  # only dynamic points are updated
+
+            mask = torch.ones(self.dynamic_params["d_means"].shape[0], dtype=torch.bool, device=self.device)
+            self.dynamic_strategy.step_post_backward(
+                params=self.dynamic_params,
                 optimizers=self.optimizers,
-                state=self.all_strategy_state,
-                step=self.all_step,
+                state=self.dynamic_strategy_state,
+                step=self.dynamic_step,
                 info=self.info,
+                mask=mask,
                 packed=False,
+                suffix="d_",
             )
-        # if step > self.config.stop_split_at:
-        #     self.strategy._update_state(self.gauss_params, self.strategy_state, self.info)
 
-        #     if (
-        #         step % self.config.refine_every == 0
-        #         and step % (self.config.reset_alpha_every * self.config.refine_every) >= (self.num_train_data + self.config.refine_every)
-        #     ):
-        #         # prune GSs
-        #         n_prune = self.strategy._prune_gs(self.gauss_params, self.optimizers, self.strategy_state, step)
-        #         if self.strategy.verbose:
-        #             print(
-        #                 f"Step {step}: {n_prune} GSs pruned. "
-        #                 f"Now having {len(self.gauss_params['means'])} GSs."
-        #             )
-
-        #         # reset running stats
-        #         self.strategy_state["grad2d"].zero_()
-        #         self.strategy_state["count"].zero_()
-        #         if self.config.stop_screen_size_at > 0:
-        #             self.strategy_state["radii"].zero_()
-        #         torch.cuda.empty_cache()
+    def get_training_callbacks(
+        self, training_callback_attributes: TrainingCallbackAttributes
+    ) -> List[TrainingCallback]:
+        cbs = []
+        cbs.append(
+            TrainingCallback(
+                [TrainingCallbackLocation.BEFORE_TRAIN_ITERATION],
+                self.step_cb,
+                args=[training_callback_attributes.optimizers],
+            )
+        )
+        cbs.append(
+            TrainingCallback(
+                [TrainingCallbackLocation.AFTER_TRAIN_ITERATION],
+                self.step_post_backward,
+            )
+        )
+        return cbs
 
     def forward(self, ray_bundle: Cameras, batch: Dict) -> Dict[str, Union[torch.Tensor, List]]:
         if self.collider is not None:
@@ -281,64 +316,85 @@ class GaussFlowModel(SplatfactoModel):
         return self.get_outputs(ray_bundle, batch)
     
     def _get_outputs(self, cam_rast: CameraRasterize, render_mode: str, time_t: float) -> dict[str, Union[torch.Tensor, list]]:
-        mode = self.optimization_mode
-        
-        mask = torch.ones(self.num_points, dtype=torch.bool)
-        if mode == OptimizationMode.STATIC:
-            mask = (self.segmentation_ids == 0).flatten()  # only static gaussians
-        elif mode == OptimizationMode.DYNAMIC:
-            mask = (self.segmentation_ids != 0).flatten()  # only dynamic gaussians
-        
-        opacities = self.gauss_params["opacities"][mask]
-        means = self.gauss_params["means"][mask]
-        features_dc = self.gauss_params["features_dc"][mask]
-        features_rest = self.gauss_params["features_rest"][mask]
-        scales = self.gauss_params["scales"][mask]
-        quats = self.gauss_params["quats"][mask]
-        segmentation_ids = self.segmentation_ids[mask]
-
-        colors = torch.cat((features_dc[:, None, :], features_rest), dim=1)
-        if self.config.sh_degree > 0:
-            sh_degree_to_use = min(self.step // self.config.sh_degree_interval, self.config.sh_degree)
-        else:
-            colors = torch.sigmoid(colors).squeeze(1)  # [N, 1, 3] -> [N, 3]
-            sh_degree_to_use = None
-
+        opt_step = self.static_step if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_step
         self._additional_loss = 0
-        if mode != OptimizationMode.STATIC:
-            if mode == OptimizationMode.DEFAULT:
-                # For DEFAULT mode, we compute the flow for all gaussians
-                dynamic_mask = torch.ones_like(self.segmentation_ids, dtype=torch.bool).flatten()
-            else:
-                dynamic_mask = (self.segmentation_ids != 0).flatten()
+        if self.optimization_mode == OptimizationMode.STATIC:
+            opacities = self.gauss_params["opacities"]
+            means = self.gauss_params["means"]
+            features_dc = self.gauss_params["features_dc"]
+            features_rest = self.gauss_params["features_rest"]
+            scales = self.gauss_params["scales"]
+            quats = self.gauss_params["quats"]
 
+            num_static_points = means.shape[0]
+            segmentation_ids = torch.zeros((num_static_points, 1), device=self.device)  # [N, 1]
+
+            colors = torch.cat((features_dc[:, None, :], features_rest), dim=1)
+            if self.config.sh_degree > 0:
+                sh_degree_to_use = min(opt_step // self.config.sh_degree_interval, self.config.sh_degree)
+            else:
+                colors = torch.sigmoid(colors).squeeze(1)  # [N, 1, 3] -> [N, 3]
+                sh_degree_to_use = None
+        elif self.optimization_mode == OptimizationMode.DYNAMIC:
             time_t = 1.0 - time_t
-            mean_diff = self._get_position_flow(time_t, dynamic_mask)  # [N, 3]
-            quat_diff = self._get_rotation_flow(time_t, dynamic_mask)  # [N, 4]
+            mean_diff = self._get_position_flow(time_t)  # [N, 3]
+            quat_diff = self._get_rotation_flow(time_t)  # [N, 4]
             # color_diff = self._get_color_flow(time_t, dynamic_mask)
 
             eps_time_t = time_t + self._eps if time_t < 1 else time_t - self._eps
-            t2_means_diff = self._get_position_flow(eps_time_t, dynamic_mask)
-            t2_quats_diff = self._get_rotation_flow(eps_time_t, dynamic_mask)     
+            t2_means_diff = self._get_position_flow(eps_time_t)
+            t2_quats_diff = self._get_rotation_flow(eps_time_t)     
             # t2_color_diff = self._get_color_flow(eps_time_t, dynamic_mask)
             self._additional_loss = self.config.add_loss_lambda * (F.mse_loss(mean_diff, t2_means_diff) + F.mse_loss(quat_diff, t2_quats_diff))
 
-            if mode != OptimizationMode.DEFAULT:
-                repulsion_loss, cohesion_loss, punished_flag = self.context_aware_segm_losses(means=means, seg_ids=segmentation_ids.squeeze(-1))
-                self.gauss_params["punished"].data[mask, 0] = punished_flag.float()
-                self._additional_loss += 0.5 * cohesion_loss + 0.5 * repulsion_loss
-                # self._additional_loss += 0.05 + self.smoothness_loss(mean_diff, quat_diff, segmentation_ids.squeeze(-1))
+            means = self.dynamic_params["d_means"] + mean_diff
+            quats = self.dynamic_params["d_quats"] + quat_diff
+            scales = self.dynamic_params["d_scales"]
+            opacities = self.dynamic_params["d_opacities"]
 
-            if mode == OptimizationMode.DYNAMIC or mode == OptimizationMode.DEFAULT:
-                means = means + mean_diff
-                quats = quats + quat_diff
-                # colors = colors + color_diff
-            else: 
-                dynamic_indices = torch.nonzero(dynamic_mask, as_tuple=False).to(self.device)
-                means = means.scatter_add(dim=0, index=dynamic_indices.expand_as(mean_diff), src=mean_diff)   
-                quats = quats.scatter_add(dim=0, index=dynamic_indices.expand_as(quat_diff), src=quat_diff)
-                # colors = colors.scatter_add(dim=0, index=dynamic_indices.expand_as(color_diff), src=color_diff)       
+            d_colors = torch.cat((self.dynamic_params["d_features_dc"][:, None, :], self.dynamic_params["d_features_rest"]), dim=1)
+            if self.config.sh_degree == 0:
+                d_colors = torch.sigmoid(d_colors).squeeze(1)
+            colors = d_colors          
+            if self.config.sh_degree > 0:
+                sh_degree_to_use = min(opt_step // self.config.sh_degree_interval, self.config.sh_degree)
+            else:
+                colors = torch.sigmoid(colors).squeeze(1)  # [N, 1, 3] -> [N, 3]
+                sh_degree_to_use = None   
+            segmentation_ids = self.dynamic_params["seg_ids"]
+            repulsion_loss, cohesion_loss, punished_flag = self.context_aware_segm_losses(means=means, seg_ids=segmentation_ids.squeeze(-1))
+            # self.gauss_params["punished"].data[mask, 0] = punished_flag.float()
+            self._additional_loss += 0.5 * cohesion_loss + 0.5 * repulsion_loss
 
+            flag_color = segmentation_ids / max(segmentation_ids.max(), 1)  # normalize to [0, 1]
+            flag_color = flag_color.expand(-1, 3)
+            # flag_color = self.gauss_params["punished"][mask].expand(-1, 3)
+
+            render_segm, alpha_segm, _ = rasterization(
+                means=means,
+                quats=quats,  # rasterization does normalization internally
+                scales=torch.exp(scales),
+                opacities=torch.sigmoid(opacities).squeeze(-1),
+                colors=flag_color,
+                viewmats=cam_rast.viewmat,  # [1, 4, 4]
+                Ks=cam_rast.K_mat,  # [1, 3, 3]
+                width=cam_rast.W,
+                height=cam_rast.H,
+                packed=False,
+                near_plane=0.01,
+                far_plane=1e10,
+                render_mode="RGB",
+                sh_degree=sh_degree_to_use,
+                sparse_grad=False,
+                absgrad=self.strategy.absgrad,
+                rasterize_mode=self.config.rasterize_mode,
+            )
+            segmentation = render_segm[:, ..., :3]  
+            self.segmentation_image = torch.where(alpha_segm > 0.15, segmentation, -1).squeeze(0)
+        else:
+            self.segmentation_image = None
+
+        absgrad = self.strategy.absgrad if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_strategy.absgrad
         render, alpha, self.info = rasterization(
             means=means,
             quats=quats,  # rasterization does normalization internally
@@ -355,56 +411,21 @@ class GaussFlowModel(SplatfactoModel):
             render_mode=render_mode,
             sh_degree=sh_degree_to_use,
             sparse_grad=False,
-            absgrad=self.strategy.absgrad,
+            absgrad=absgrad,
             rasterize_mode=self.config.rasterize_mode,
         )
-        flag_color = segmentation_ids / max(segmentation_ids.max(), 1)  # normalize to [0, 1]
-        flag_color = flag_color.expand(-1, 3)
-        # flag_color = self.gauss_params["punished"][mask].expand(-1, 3)
-
-        render_segm, alpha_segm, _ = rasterization(
-            means=means,
-            quats=quats,  # rasterization does normalization internally
-            scales=torch.exp(scales),
-            opacities=torch.sigmoid(opacities).squeeze(-1),
-            colors=flag_color,
-            viewmats=cam_rast.viewmat,  # [1, 4, 4]
-            Ks=cam_rast.K_mat,  # [1, 3, 3]
-            width=cam_rast.W,
-            height=cam_rast.H,
-            packed=False,
-            near_plane=0.01,
-            far_plane=1e10,
-            render_mode="RGB",
-            sh_degree=sh_degree_to_use,
-            sparse_grad=False,
-            absgrad=self.strategy.absgrad,
-            rasterize_mode=self.config.rasterize_mode,
-        )
-        segmentation = render_segm[:, ..., :3]  
-        self.segmentation_image = torch.where(alpha_segm > 0.15, segmentation, -1).squeeze(0)
+        
         if self.training:
-            if self.optimization_mode != OptimizationMode.STATIC:
+            if self.optimization_mode == OptimizationMode.STATIC:
                 self.strategy.step_pre_backward(
-                    self.gauss_params, self.optimizers, self.strategy_state, self.step, self.info
+                    self.gauss_params, self.optimizers, self.strategy_state, opt_step, self.info
                 )
             else:
-                self.all_strategy.step_pre_backward(
-                    self.gauss_params, self.optimizers, self.all_strategy_state, self.all_step, self.info
+                self.dynamic_strategy.step_pre_backward(
+                    self.dynamic_params, self.optimizers, self.dynamic_strategy_state, opt_step, self.info
                 )
        
         return render, alpha
-
-    @property
-    def optimization_mode(self) -> OptimizationMode:
-        """Returns the current optimization mode based on the step."""
-        if self.config.is_default:
-            return OptimizationMode.DEFAULT
-        if self.step < self.config.dynamic_start_step:
-            return OptimizationMode.STATIC
-        if self.step < self.config.combined_start_step:
-            return OptimizationMode.DYNAMIC
-        return OptimizationMode.ALL              
 
     def get_outputs(self, camera: Cameras, batch: Optional[Dict] = None) -> dict[str, Union[torch.Tensor, list]]:
         """Takes in a camera and returns a dictionary of outputs.
@@ -479,7 +500,7 @@ class GaussFlowModel(SplatfactoModel):
     
     def get_gaussian_param_groups(self) -> dict[str, list[Parameter]]:
         return {
-            name: [param] for name, param in dict(self.gauss_params).items()
+            name: [param] for name, param in dict({**self.gauss_params, **self.dynamic_params}).items()
         }
 
     def get_loss_dict(self, outputs, batch, metrics_dict=None) -> dict[str, torch.Tensor]:
@@ -491,20 +512,24 @@ class GaussFlowModel(SplatfactoModel):
             metrics_dict: dictionary of metrics, some of which we can use for loss
         """
         seg_image = batch.get("seg_image", torch.ones_like(batch["image"][..., :1], dtype=torch.float32))
-        mask = torch.ones_like(seg_image, dtype=torch.bool, device=self.device)
-        if self.optimization_mode == OptimizationMode.DYNAMIC:
-            mask = seg_image != 0
-        elif self.optimization_mode == OptimizationMode.STATIC:
-            mask = seg_image == 0
-
-        downscaled_mask = self._downscale_if_required(mask).to(self.device)
-        gt_img = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"]) * downscaled_mask
         pred_img = outputs["rgb"]
+        mask = torch.ones_like(seg_image, dtype=torch.bool, device=self.device)
+        if self.optimization_mode == OptimizationMode.STATIC:
+            mask = seg_image == 0
+            downscaled_mask = self._downscale_if_required(mask).to(self.device)
+            pred_img = pred_img * downscaled_mask
+        else:
+            mask = seg_image != 0
+            downscaled_mask = self._downscale_if_required(mask).to(self.device)
+            # pred_mask = (self.segmentation_image != 0) & (self.segmentation_image != -1)
+            # pred_img = pred_img * pred_mask.float()
+
+        gt_img = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"]) * downscaled_mask
 
         loss_dict = self._default_loss_dict(gt_img, pred_img)
         if self.config.output_depth_during_training and batch.get("depth_image") is not None:
             gt_depth = self.get_gt_img(batch["depth_image"]) * downscaled_mask
-            pred_depth_norm, gt_depth_norm = normalize_depths(outputs["depth"], gt_depth)
+            pred_depth_norm, gt_depth_norm = normalize_depths(outputs["depth"] * downscaled_mask, gt_depth)
             loss_dict["depth_loss"] = self.config.depth_lambda * torch.abs(gt_depth_norm - pred_depth_norm).mean()
             if self.config.debug:
                 from pathlib import Path
@@ -515,8 +540,9 @@ class GaussFlowModel(SplatfactoModel):
                 img_results.mkdir(parents=True, exist_ok=True)
 
                 combined_rgb = torch.cat([gt_img, pred_img], dim=1)
+                opt_step = self.static_step if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_step
                 with torch.no_grad():
-                    cv2.imwrite(str(img_results / f"{self.step:06d}.png"), (combined_rgb.cpu().numpy() * 255).astype(np.uint8))
+                    cv2.imwrite(str(img_results / f"{opt_step:06d}.png"), (combined_rgb.cpu().numpy() * 255).astype(np.uint8))
                 # combined_depth = torch.cat([gt_depth, outputs["depth"]], dim=1)
 
                 # with torch.no_grad():
@@ -524,7 +550,7 @@ class GaussFlowModel(SplatfactoModel):
                 #     plt.colorbar(label='Depth')
                 #     plt.axis('off')
                 #     plt.title('Depth Map (Fixed Scale)')
-                #     plt.savefig(str(img_results / f"gt_{self.step:06d}.png"), bbox_inches='tight', dpi=300)
+                #     plt.savefig(str(img_results / f"gt_{opt_step:06d}.png"), bbox_inches='tight', dpi=300)
                 #     plt.close()
 
         loss_dict["additional_loss"] = self._additional_loss 
@@ -536,7 +562,8 @@ class GaussFlowModel(SplatfactoModel):
     def _default_loss_dict(self, gt_img: torch.Tensor, pred_img: torch.Tensor) -> dict[str, torch.Tensor]:
         Ll1 = (torch.abs(gt_img - pred_img)).mean()
         simloss = 1 - self.ssim(gt_img.permute(2, 0, 1)[None, ...], pred_img.permute(2, 0, 1)[None, ...])
-        if self.config.use_scale_regularization and self.step % 10 == 0:
+        opt_step = self.static_step if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_step
+        if self.config.use_scale_regularization and opt_step % 10 == 0:
             scale_exp = torch.exp(self.scales)
             scale_reg = (
                 torch.maximum(
@@ -657,7 +684,7 @@ class GaussFlowModel(SplatfactoModel):
         if self.segmentation_image is None:
             return torch.tensor(0.0, device=self.device)
         
-        max_class = int(self.segmentation_ids.max().item())
+        max_class = int(self.dynamic_params["seg_ids"].max().item())
         pred_segmentation = (self.segmentation_image * max_class)[0, ..., 1]
         gt_segmentation = self._downscale_if_required(gt_segmentation).squeeze(-1)
 
@@ -723,9 +750,9 @@ class GaussFlowModel(SplatfactoModel):
         gt_rgb = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"])
         predicted_rgb = outputs["rgb"]
 
-        empty_pixels = torch.where(outputs["segmentation"][..., 0] == -1)
-        empty_pixels = torch.stack([empty_pixels[0], empty_pixels[1]], dim=1)
-        predicted_rgb[empty_pixels[:, 0], empty_pixels[:, 1]] = gt_rgb[empty_pixels[:, 0], empty_pixels[:, 1]]
+        # empty_pixels = torch.where(outputs["segmentation"][..., 0] == -1)
+        # empty_pixels = torch.stack([empty_pixels[0], empty_pixels[1]], dim=1)
+        # predicted_rgb[empty_pixels[:, 0], empty_pixels[:, 1]] = gt_rgb[empty_pixels[:, 0], empty_pixels[:, 1]]
         # predicted_rgb = self._inpaint_empty(predicted_rgb, outputs["segmentation"][..., 0])
         cc_rgb = None
 
@@ -746,7 +773,7 @@ class GaussFlowModel(SplatfactoModel):
         lpips = self.lpips(gt_rgb, predicted_rgb)
 
         # all of these metrics will be logged as scalars
-        num_points_objects = (self.segmentation_ids != 0).sum().item() if self.segmentation_ids is not None else 0
+        num_points_objects = self.dynamic_params["seg_ids"].shape[0]
         metrics_dict = {"psnr": float(psnr.item()), 
                         "ssim": float(ssim), 
                         "ms-ssim": float(ms_ssim), 
@@ -767,23 +794,21 @@ class GaussFlowModel(SplatfactoModel):
 
         return metrics_dict, images_dict
     
-    def _get_position_flow(self, time_t: float, dynamic_mask: torch.Tensor):
-        return self._get_polyfourier_fitting("mean_deform", time_t, dynamic_mask)
+    def _get_position_flow(self, time_t: float):
+        return self._get_polyfourier_fitting("mean_deform", time_t)
     
-    def _get_rotation_flow(self, time_t: float, dynamic_mask: torch.Tensor):
-        return self._get_polyfourier_fitting("quat_deform", time_t, dynamic_mask)
+    def _get_rotation_flow(self, time_t: float):
+        return self._get_polyfourier_fitting("quat_deform", time_t)
     
-    def _get_color_flow(self, time_t: float, dynamic_mask: torch.Tensor):
-        return self._get_polyfourier_fitting("color_deform", time_t, dynamic_mask)
+    def _get_color_flow(self, time_t: float):
+        return self._get_polyfourier_fitting("color_deform", time_t)
 
-    def _get_polyfourier_fitting(self, param_name: str, time_t: float, dynamic_mask: torch.Tensor):
-        lambda_s = self.gauss_params["lambda_s"][dynamic_mask]
-        lambda_b = self.gauss_params["lambda_b"][dynamic_mask]
-        parameter = self.gauss_params[param_name][dynamic_mask]
+    def _get_polyfourier_fitting(self, param_name: str, time_t: float):
+        lambda_s = self.dynamic_params["lambda_s"]
+        lambda_b = self.dynamic_params["lambda_b"]
+        parameter = self.dynamic_params[param_name]
 
-        param_diff = get_polyfourier_fitting_deformation(
-            parameter, lambda_s, lambda_b, time_t, self.device
-        )
+        param_diff = get_polyfourier_fitting_deformation(parameter, lambda_s, lambda_b, time_t, self.device)
 
         return param_diff
 

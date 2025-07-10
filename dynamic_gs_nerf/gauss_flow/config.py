@@ -13,9 +13,9 @@ from gauss_flow.initialization.raft_initialization import RaftInitializationConf
 
 steps_per_eval_image = 500
 steps_per_eval_batch = 0
-steps_per_save = 15000
-steps_per_eval_all_images = 4000
-max_num_iterations = 30000   
+steps_per_save = 15_000
+steps_per_eval_all_images = 10_000
+max_num_iterations = 30_000   
 save_only_latest_checkpoint = False
 start_paused = False
 vis="viewer+tensorboard"
@@ -45,14 +45,38 @@ gs_optimizers = {
         "scheduler": None,
     },
     "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
+    "d_means": {
+        "optimizer": AdamOptimizerConfig(lr=1.6e-4, eps=1e-15),
+        "scheduler": ExponentialDecaySchedulerConfig(
+            lr_final=1.6e-6,
+            max_steps=30000,
+        ),
+    },
+    "d_features_dc": {
+        "optimizer": AdamOptimizerConfig(lr=0.0025, eps=1e-15),
+        "scheduler": None,
+    },
+    "d_features_rest": {
+        "optimizer": AdamOptimizerConfig(lr=0.0025 / 20, eps=1e-15),
+        "scheduler": None,
+    },
+    "d_opacities": {
+        "optimizer": AdamOptimizerConfig(lr=0.05, eps=1e-15),
+        "scheduler": None,
+    },
+    "d_scales": {
+        "optimizer": AdamOptimizerConfig(lr=0.005, eps=1e-15),
+        "scheduler": None,
+    },
+    "d_quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
     "seg_ids": {
         "optimizer": AdamOptimizerConfig(lr=0),
         "scheduler": None,
     },
-    "punished": {
-        "optimizer": AdamOptimizerConfig(lr=0),
-        "scheduler": None,
-    },
+    # "punished": {
+    #     "optimizer": AdamOptimizerConfig(lr=0),
+    #     "scheduler": None,
+    # },
     "mean_deform": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
