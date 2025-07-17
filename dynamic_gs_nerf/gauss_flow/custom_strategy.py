@@ -226,14 +226,16 @@ class CustomStrategy(DefaultStrategy):
             assert key in info, f"{key} is required but missing."
 
         # normalize grads to [-1, 1] screen space
-        indices = mask.nonzero(as_tuple=False).squeeze(-1)
         if self.absgrad:
             grads = info[self.key_for_gradient].absgrad.clone()
         else:
             grads = info[self.key_for_gradient].grad.clone()
         grads[..., 0] *= info["width"] / 2.0 * info["n_cameras"]
         grads[..., 1] *= info["height"] / 2.0 * info["n_cameras"]
-
+        
+        indices = mask.nonzero(as_tuple=False).squeeze(-1)
+        grads = grads[:, indices]
+        
         # initialize state on the first run
         n_gaussian = len(list(params.values())[0])
 
@@ -248,20 +250,15 @@ class CustomStrategy(DefaultStrategy):
         # update the running state
         if packed:
             # grads is [nnz, 2]
-            gs_ids = info["gaussian_ids"]  # [nnz]
-            radii = info["radii"]  # [nnz]
+            gs_ids = info["gaussian_ids"][:, indices]  # [nnz]
+            radii = info["radii"][:, indices]  # [nnz]
         else:
             # grads is [C, N, 2]
             sel = info["radii"][:, indices] > 0.0  # [C, N]
-            # if debug:
-            #     import pdb
-            #     pdb.set_trace()
             gs_ids = torch.where(sel)[1]  # [nnz]
             grads = grads[0, gs_ids]  # [nnz, 2]
             radii = info["radii"][0, gs_ids]  # [nnz]
-
-        # if debug:
-        # pdb.set_trace()
+            
         state["grad2d"].index_add_(0, gs_ids, grads.norm(dim=-1))
         state["count"].index_add_(
             0, gs_ids, torch.ones_like(gs_ids, dtype=torch.float32)

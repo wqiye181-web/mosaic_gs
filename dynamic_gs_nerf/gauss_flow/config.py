@@ -46,10 +46,10 @@ gs_optimizers = {
     },
     "quats": {"optimizer": AdamOptimizerConfig(lr=0.001, eps=1e-15), "scheduler": None},
     "d_means": {
-        "optimizer": AdamOptimizerConfig(lr=1.6e-4, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
             lr_final=1.6e-6,
-            max_steps=30000,
+            max_steps=20000,
         ),
     },
     "d_features_dc": {
@@ -57,11 +57,11 @@ gs_optimizers = {
         "scheduler": None,
     },
     "d_features_rest": {
-        "optimizer": AdamOptimizerConfig(lr=0.0025 / 20, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=0.001 / 20, eps=1e-15),
         "scheduler": None,
     },
     "d_opacities": {
-        "optimizer": AdamOptimizerConfig(lr=0.05, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=0.01, eps=1e-15),
         "scheduler": None,
     },
     "d_scales": {
@@ -78,20 +78,20 @@ gs_optimizers = {
     #     "scheduler": None,
     # },
     "mean_deform": {
-        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-3, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
             lr_final=1e-6,
-            max_steps=30000,
+            max_steps=15000,
         ),
     },
     "quat_deform": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
     },
-    "color_deform": {
-        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
-        "scheduler": None,
-    },
+    # "color_deform": {
+    #     "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
+    #     "scheduler": None,
+    # },
     "lambda_s": {
         "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": None,
