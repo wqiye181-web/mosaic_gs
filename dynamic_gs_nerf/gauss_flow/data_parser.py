@@ -138,6 +138,7 @@ class DynamicGSParser(DataParser):
             camera_type=CameraType.PERSPECTIVE,
             metadata={
                 "camera_ids": torch.tensor(cams["camera_ids"], dtype=torch.int32).unsqueeze(-1),
+                "indices": torch.tensor(cams["indices"], dtype=torch.int32).unsqueeze(-1),
             }
         )
 
@@ -185,6 +186,8 @@ class DynamicGSParser(DataParser):
         org_depth_dir = self.data / "depth/1x"
         should_load_depth = org_depth_dir.exists()
 
+        img_ext = "jpg" if (org_img_dir / f"{frame_names[0]}.jpg").exists() else "png"
+
         traget_img_dir = self.data / f"processed_rgb/{split}/{d}x"
         target_depth_dir = self.data / f"processed_depth/{d}x"
         for idx, frame in enumerate(frame_names):
@@ -209,16 +212,18 @@ class DynamicGSParser(DataParser):
             cams["width"].append(cam_json["image_size"][0] // d)
             cams["times"].append(time_ids[idx] / self._time_max)
             cams["camera_ids"].append(self._metadata_by_ids[frame].camera_id)
+            # cams["indices"].append(time_ids[idx])
+            cams["indices"].append(time_ids[idx] / 4)
 
         if not image_filenames[0].exists():
             CONSOLE.print(f"downscale factor {d}x not exist, converting")
-            ori_h, ori_w = cv2.imread(org_img_dir / f"{frame_names[0]}.jpg").shape[:2]
+            ori_h, ori_w = cv2.imread(org_img_dir / f"{frame_names[0]}.{img_ext}").shape[:2]
             traget_img_dir.mkdir(exist_ok=True, parents=True)
             h, w = ori_h // d, ori_w // d
             for frame in frame_names:
                 cv2.imwrite(
                     traget_img_dir / f"{frame}.jpg",
-                    cv2.resize(cv2.imread(org_img_dir / f"{frame}.jpg"), (w, h)),
+                    cv2.resize(cv2.imread(org_img_dir / f"{frame}.{img_ext}"), (w, h)),
                 )
 
         if should_load_depth:

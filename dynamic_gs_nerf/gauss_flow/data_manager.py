@@ -5,7 +5,7 @@ import torch
 
 from nerfstudio.data.datamanagers.full_images_datamanager import FullImageDatamanager, FullImageDatamanagerConfig
 
-from gauss_flow.custom_dataset import CustomDataset
+from gauss_flow.custom_dataset import CustomDataset, DepthDataset
 
 
 @dataclass
