@@ -11,5 +11,8 @@ include = ["gauss_flow*"]
 
 [project.entry-points.'nerfstudio.method_configs']
 gauss-flow = 'gauss_flow.config:GaussFlow'
-gauss-flow-nvidia = 'gauss_flow.config:GaussFlowNvidia'
+gf_nv_default = 'gauss_flow.config:GF_NV_default'
+gf_nv_segmentation = 'gauss_flow.config:GF_NV_segmentation'
 gauss-flow-ros = 'gauss_flow.config:GaussFlowRos'
+gsplat_nv = 'gauss_flow.config:GSplat_NV'
+gsplat_ros = 'gauss_flow.config:GSplat_ROS'

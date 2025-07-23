@@ -4,6 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 import torch
+from torchvision.utils import flow_to_image
 
 from cotracker.predictor import CoTrackerOnlinePredictor
 
@@ -148,3 +149,18 @@ def save_cotracker_tracks(
     cotracker_vis.visualize(
         video_chunk, tracks, visibility, query_frame=0, filename=vis_filename,
     )
+
+def flow2D_to_rgb(flow: np.ndarray) -> np.ndarray:
+    """
+    Convert 2D optical flow to RGB color representation.
+    
+    Args:
+        flow (np.ndarray): Optical flow array of shape (H, W, 2).
+        
+    Returns:
+        np.ndarray: RGB image of shape (H, W, 3) representing the flow.
+    """
+    # pdb.set_trace()
+    flow_torch = torch.tensor(flow, dtype=torch.float).permute(2, 0, 1)  # Shape: [2, H, W]
+    flow_image = flow_to_image(flow_torch)  # Shape: [3, H, W], values in [0, 255]
+    return flow_image.permute(1, 2, 0).cpu().numpy()  # Convert to (H, W, 3)

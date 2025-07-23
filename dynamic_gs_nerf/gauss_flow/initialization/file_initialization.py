@@ -27,7 +27,7 @@ class BaseInitialization(ABC):
         self.config = config
 
     @abstractmethod
-    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
         """Method to perform initialization."""
         raise NotImplementedError("This method should be implemented in subclasses.")
 

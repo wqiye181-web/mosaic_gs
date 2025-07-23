@@ -8,6 +8,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from sklearn.cluster import KMeans
 from skimage.metrics import structural_similarity as ssim
+import open3d as o3d
 
 import torch
 from torchvision.models.optical_flow import raft_large
@@ -21,6 +22,7 @@ from cotracker.predictor import CoTrackerOnlinePredictor
 
 from gauss_flow.initialization.file_initialization import BaseInitializationConfig, BaseInitialization
 from gauss_flow.utils.visualization import visualize_flow, save_masks, visualize_ssim_difference, get_cotracker_vis_dir
+from gauss_flow.utils.visualizer import VisVisualizer
 
 import pdb
 
@@ -41,6 +43,88 @@ def _map_points_to_camera(points3d: np.ndarray, cam2world: np.ndarray, K: np.nda
     uv_map = uv_hom[:, :2] / uv_hom[:, 2:3]
     return np.round(uv_map).astype(np.int32)
 
+def _map_points_to_camera_2(points3d: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> np.ndarray:
+    world2cam = np.linalg.inv(cam2world)
+    points_homogeneous = np.concatenate([points3d, np.ones((points3d.shape[0], 1))], axis=-1)  # [N, 4]
+    points3d_cam = (points_homogeneous @ world2cam.T)[:, :3]
+
+    uv_hom = (K @ points3d_cam.T).T
+    uv_hom[:, 2] = np.where(uv_hom[:, 2] == 0, 1e-10, uv_hom[:, 2])  # Avoid division by zero
+    uv_map = uv_hom[:, :2] / uv_hom[:, 2:3]
+    return np.round(uv_map).astype(np.int32), points3d_cam
+
+def _map_uv_to_camera(uv: np.ndarray, depth: np.ndarray, K: np.ndarray) -> np.ndarray:
+    """
+    Map UV coordinates to 3D points in camera coordinates.
+    
+    Parameters:
+        uv (np.ndarray): UV coordinates of shape (H, W, 2).
+        depth (np.ndarray): Depth map of shape (H, W).
+        K (np.ndarray): Camera intrinsic matrix of shape (3, 3).
+        
+    Returns:
+        np.ndarray: 3D points in camera coordinates of shape (H*W, 3).
+    """
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    index_grid = np.stack((uv[..., 0] - cx, uv[..., 1] - cy, np.ones_like(uv[..., 0])), axis=-1)  # [H, W, 3]
+    points_cam = (index_grid * depth[..., None] / np.array([fx, fy, 1], dtype=np.float32)).reshape((-1, 3))
+    
+    return points_cam
+
+def map_camera_to_uv(points3d: np.ndarray, K: np.ndarray) -> np.ndarray:
+    """
+    Map 3D points in camera coordinates to UV coordinates.
+    
+    Parameters:
+        points3d (np.ndarray): 3D points in camera coordinates of shape (N, 3).
+        K (np.ndarray): Camera intrinsic matrix of shape (3, 3).
+        
+    Returns:
+        np.ndarray: UV coordinates of shape (N, 2).
+    """
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    x = points3d[:, 0] / points3d[:, 2] * fx + cx
+    y = points3d[:, 1] / points3d[:, 2] * fy + cy
+    uv = np.stack((x, y), axis=-1)  # [N, 2]
+    
+    return uv
+
+def map_depth_to_camera(depth: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Map depth to 3D points in camera coordinates and generate UV coordinates.
+    
+    Parameters:
+        depth (np.ndarray): Depth map of shape (H, W).
+        K (np.ndarray): Camera intrinsic matrix of shape (3, 3). 
+        
+    Returns:   
+        tuple: A tuple containing:
+            - points3d (np.ndarray): 3D points in camera coordinates of shape (H*W, 3).
+            - uv (np.ndarray): UV coordinates of shape (H, W, 2).
+            - valid_mask (np.ndarray): Mask indicating valid depth values of shape (H, W).
+    """
+    height, width = depth.shape
+
+    y_indices, x_indices = np.meshgrid(
+        np.arange(height, dtype=np.float32),
+        np.arange(width, dtype=np.float32),
+        indexing='ij'
+    )
+    uv = np.stack((x_indices, y_indices), axis=-1)  # [H, W, 2]
+    points3d = _map_uv_to_camera(uv, depth, K)
+    
+    valid_mask = (depth > 0) & ~np.isnan(depth)
+    return points3d, uv, valid_mask
+
+def map_depth_to_other_camera(depth: np.ndarray, K: np.ndarray, cam2world: np.ndarray, cam2world_target: np.ndarray) -> np.ndarray:
+    rel_matrix = cam2world_target @ np.linalg.inv(cam2world)
+    points3d, _, valid_mask = _map_depth_to_camera(depth,  K)
+
+    points3d = np.concatenate((points3d, np.ones((points3d.shape[0], 1))), axis=1) 
+    points3d_frame = (points3d @ rel_matrix.T)[:, :3]
+    points3d_frame = points3d_frame.reshape(depth.shape[0], depth.shape[1], 3)
+    return points3d_frame, valid_mask
+
 def _map_uv_to_world(uv: np.ndarray, depth: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
     index_grid = np.stack((uv[..., 0] - cx, uv[..., 1] - cy, np.ones_like(uv[..., 0])), axis=-1)  # [H, W, 3]
@@ -49,6 +133,33 @@ def _map_uv_to_world(uv: np.ndarray, depth: np.ndarray, cam2world: np.ndarray, K
     points3d = (points_homogeneous @ cam2world.T)[:, :3].astype(np.float32)
     valid_mask = (depth > 0) & ~np.isnan(depth)
     return points3d, valid_mask
+
+def _map_depth_to_camera(depth:np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Map depth to 3D points in camera coordinates and generate UV coordinates.
+    
+    Parameters:
+        depth (np.ndarray): Depth map of shape (H, W).
+        K (np.ndarray): Camera intrinsic matrix of shape (3, 3). 
+        
+    Returns:   
+        tuple: A tuple containing:
+            - points3d (np.ndarray): 3D points in camera coordinates of shape (H*W, 3).
+            - uv (np.ndarray): UV coordinates of shape (H, W, 2).
+            - valid_mask (np.ndarray): Mask indicating valid depth values of shape (H, W).
+    """
+    height, width = depth.shape
+
+    y_indices, x_indices = np.meshgrid(
+        np.arange(height, dtype=np.float32),
+        np.arange(width, dtype=np.float32),
+        indexing='ij'
+    )
+    uv = np.stack((x_indices, y_indices), axis=-1)  # [H, W, 2]
+    points3d = _map_uv_to_camera(uv, depth, K)
+    
+    valid_mask = (depth > 0) & ~np.isnan(depth)
+    return points3d, uv, valid_mask
 
 def _map_depth_to_world(depth: np.ndarray, cam2world: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     height, width = depth.shape
@@ -155,7 +266,7 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Scale factor for depth values to match the unit scale of the scene."""
     downscale_factor: int = 2
     """The downscale factor for the images during initialization."""
-    frame_stride: int = 5
+    frame_stride: int = 2
     """Frame stride for extracting initialization points."""
     video_stride: int = 10
     """Video stride for processing video frames."""
@@ -167,9 +278,9 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Threshold for segmentation masks to consider a region as dynamic."""
     countour_area_threshold: float = 0.02
     """Threshold for contour area to consider a region as dynamic."""
-    proximity_threshold: float = 0.015
+    proximity_threshold: float = 0.03
     """Threshold for proximity to consider points new."""
-    visualization: bool = True
+    visualization: bool = False
     """Flag to enable visualization of the initialization process."""
     device: str = "cuda"
     """Device to use for processing, e.g., 'cuda' or 'cpu'."""
@@ -188,6 +299,12 @@ class DepthInitialization(BaseInitialization):
         self._sam_video_tracker = SAM2VideoPredictor.from_pretrained("facebook/sam2-hiera-large",
                                                                      device=self.config.device,  
                                                                      mode="eval")
+        self._flow_vis: VisVisualizer | None = None
+
+    
+    def _downscale_masks(self, masks_by_obj: dict[int, np.ndarray]) -> np.ndarray:
+        cv2_factor = 1.0 / self.config.downscale_factor
+        return {k: cv2.resize(v.astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_) for k, v in masks_by_obj.items()}
 
     def _extract_downscaled_img(self, filename: str):
         rgb_img = cv2.imread(filename, cv2.IMREAD_COLOR)
@@ -288,32 +405,15 @@ class DepthInitialization(BaseInitialization):
     
     def _get_dynamic_regions_3d(
             self, 
-            curr_points3d: np.ndarray,
-            next_points3d: np.ndarray, 
+            motion_flow_dense: np.ndarray,
             tracked_items: dict[int, np.ndarray] | None, 
-            curr_frame: FrameInfo, 
-            uv_curr: np.ndarray
         ) -> np.ndarray:
-        motion_flow_3d = next_points3d - curr_points3d
-        scene_scale = np.linalg.norm(np.max(curr_points3d, axis=0) - np.min(curr_points3d, axis=0))
-        flow_threshold = self.config.flow_threshold_scene
-        flow_magnitude = np.linalg.norm(motion_flow_3d, axis=-1)
-        dynamic_mask = flow_magnitude > flow_threshold
-
-        uv_next_remapped = _map_points_to_camera(next_points3d[dynamic_mask], curr_frame.cam2world, curr_frame.K)
-        uv_curr_dynamic = uv_curr[dynamic_mask]
-        motion_flow = uv_next_remapped - uv_curr_dynamic
-
-        h, w = curr_frame.rgb_img.shape[:2]
-        motion_flow_dense = np.zeros((h, w, 2), dtype=np.float32)
-        uv_curr_dynamic = np.round(uv_curr_dynamic).astype(np.int32)
-        motion_flow_dense[uv_curr_dynamic[..., 1], uv_curr_dynamic[..., 0]] = motion_flow
         if tracked_items is not None:
             for mask in tracked_items.values():
                 motion_flow_dense[mask > 0] = 0
         
         cluster_map, rectangles = self._extract_difference_regions(motion_flow_dense)
-        return cluster_map, rectangles, motion_flow_dense
+        return cluster_map, rectangles
 
     def _generate_masks(self, img: np.ndarray, rectangles: np.ndarray) -> np.ndarray:
         if len(rectangles) == 0:
@@ -337,17 +437,17 @@ class DepthInitialization(BaseInitialization):
             dynamic_mask = dynamic_mask | (mask[0].astype(np.bool_))
         return dynamic_mask
     
-    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, tracked_items: dict[int, np.ndarray] | None, valid_mask: np.ndarray) -> np.ndarray:
-        if tracked_items is None:
-            segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
-        else:
-            segmented_mask = np.zeros_like(valid_mask, dtype=np.uint8)
-            for ann_id, mask in tracked_items.items():
-                segmented_mask[mask] = ann_id
-        # points_info = np.concatenate([points3d, 
-        points_info = np.concatenate([points3d[valid_mask.flatten()], 
+    def _get_frame_points(self, points3d: np.ndarray, rgb_img: np.ndarray, video_segment: dict[int, np.ndarray], uv_correspondence: np.ndarray) -> np.ndarray:
+        h, w = rgb_img.shape[:2]
+        combined_mask = np.zeros((h, w), dtype=np.uint8)
+        for ann_id, mask in video_segment.items():
+            combined_mask[mask] = ann_id
+        
+        valid_mask = np.zeros((h, w), dtype=bool)
+        valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
+        points_info = np.concatenate([points3d, 
                                       rgb_img[valid_mask].reshape(-1, 3), 
-                                      segmented_mask[valid_mask].reshape(-1, 1)], axis=-1)
+                                      combined_mask[valid_mask].reshape(-1, 1)], axis=-1)
         return points_info
     
     def _get_updated_points_old(self, points_info: np.ndarray, frame_points_info: np.ndarray) -> np.ndarray:
@@ -372,7 +472,7 @@ class DepthInitialization(BaseInitialization):
         points_info = np.concatenate([points_info, unseen_points_info], axis=0)
         return points_info
     
-    def _get_updated_points(self, points_info: np.ndarray, frame_points_info: np.ndarray, transformations: dict[int, np.ndarray]) -> np.ndarray:
+    def _get_updated_points(self, points_info: np.ndarray, frame_points_info: np.ndarray, transformations: dict[int, np.ndarray], cam2world: np.ndarray, K: np.ndarray, rgb_image: np.ndarray) -> np.ndarray:
         if points_info is None:
             points_info = frame_points_info
         else:
@@ -384,12 +484,34 @@ class DepthInitialization(BaseInitialization):
             unseen_points_info = frame_points_info[unseen_mask]
             points_info = np.concatenate([points_info, unseen_points_info], axis=0)
 
+        next_points_info = points_info.copy()
         for ann_id, T in transformations.items():
-            mask = points_info[:, 6] == ann_id
-            points3d = points_info[mask, :3]
+            mask = next_points_info[:, 6] == ann_id
+            points3d = next_points_info[mask, :3]
             transformed_points3d = (T[:3, :3] @ points3d.T + T[:3, 3:]).T
-            points_info[mask, :3] = transformed_points3d
-        return points_info
+            next_points_info[mask, :3] = transformed_points3d
+
+        if self.config.visualization:
+            segmented_points_info = points_info[points_info[:, 6] > 0]
+            segmented_next_points_info = next_points_info[next_points_info[:, 6] > 0]
+
+            uv_curr, points3d_cam = _map_points_to_camera_2(segmented_points_info[:, :3], cam2world, K)
+            uv_next = _map_points_to_camera(segmented_next_points_info[:, :3], cam2world, K)
+            flow = uv_next - uv_curr
+
+            uv_curr = np.round(uv_curr).astype(np.int32)
+            valid_mask = (uv_curr[..., 0] >= 0) & (uv_curr[..., 0] < rgb_image.shape[1]) & \
+                         (uv_curr[..., 1] >= 0) & (uv_curr[..., 1] < rgb_image.shape[0])
+            uv_curr = uv_curr[valid_mask]
+            points3d_cam = points3d_cam[valid_mask]
+            segmented_points_info = segmented_points_info[valid_mask]
+            flow = flow[valid_mask]
+             
+            curr_rgb_img = np.zeros_like(rgb_image, dtype=np.uint8)
+            curr_rgb_img[uv_curr[..., 1], uv_curr[..., 0]] = segmented_points_info[:, 3:6].astype(np.uint8)
+            self._flow_vis.add_new_frame(curr_rgb_img, points3d_cam, uv_curr, flow)
+
+        return next_points_info
     
     def _propagate_in_video(self, inference_state, start_frame_idx: int, max_frame_num_to_track: int | None = None, reverse: bool = False) -> dict[int, dict]:
         """Propagate the segmentation masks in the video."""
@@ -397,11 +519,8 @@ class DepthInitialization(BaseInitialization):
         for out_frame_idx, out_obj_ids, out_mask_logits in self._sam_video_tracker.propagate_in_video(
             inference_state, start_frame_idx=start_frame_idx, max_frame_num_to_track=max_frame_num_to_track, reverse=reverse
         ):
-            def downscale_mask(mask: np.ndarray) -> np.ndarray:
-                cv2_factor = 1.0 / self.config.downscale_factor
-                return cv2.resize(mask[0].astype(np.uint8), (0, 0), fx=cv2_factor, fy=cv2_factor).astype(np.bool_)
             video_segments[out_frame_idx] = {
-                out_obj_id: downscale_mask((out_mask_logits[i] > 0.0).cpu().numpy())
+                out_obj_id: (out_mask_logits[i] > 0.0).cpu().numpy()[0]
                 for i, out_obj_id in enumerate(out_obj_ids)
             }
         return video_segments
@@ -445,39 +564,70 @@ class DepthInitialization(BaseInitialization):
         return masks
     
     def _extract_masks_3d(self, curr_frame: FrameInfo, next_frame: FrameInfo, video_segment: dict[int, np.ndarray], filename: str) -> dict[int, np.ndarray]:
-        curr_points3d, uv_curr, valid_mask = _map_depth_to_world(
-            curr_frame.depth, curr_frame.cam2world, curr_frame.K
-        )
+        points3d_cam_curr, uv_curr, valid_mask = map_depth_to_camera(curr_frame.depth, curr_frame.K)
         optical_flow = self._get_optical_flow(curr_frame.rgb_img, next_frame.rgb_img)
+        uv_curr = uv_curr.astype(np.int32)
         uv_next = uv_curr + optical_flow.reshape(uv_curr.shape)
         uv_next = np.round(uv_next).astype(np.int32)
-        uv_curr = np.round(uv_curr).astype(np.int32)
-        valid_mask &= (uv_next[..., 0] >= 0) & (uv_next[..., 0] < next_frame.rgb_img.shape[1]) & \
-                     (uv_next[..., 1] >= 0) & (uv_next[..., 1] < next_frame.rgb_img.shape[0])
+        valid_mask = valid_mask & (uv_next[..., 0] >= 0) & (uv_next[..., 0] < curr_frame.depth.shape[1]) & \
+                    (uv_next[..., 1] >= 0) & (uv_next[..., 1] < curr_frame.depth.shape[0])
         
-        curr_points3d = curr_points3d[valid_mask.flatten()]
-        uv_curr_filtered = uv_curr[valid_mask]
-        uv_next_filtered = uv_next[valid_mask]
-        curr_depth = curr_frame.depth[uv_curr_filtered[..., 1], uv_curr_filtered[..., 0]]
-        next_depth = next_frame.depth[uv_next_filtered[..., 1], uv_next_filtered[..., 0]]
+        points3d_cam_curr = points3d_cam_curr[valid_mask.flatten()]
+        uv_curr = uv_curr[valid_mask]
+        uv_next = uv_next[valid_mask]
+        curr_depth = curr_frame.depth[valid_mask]
 
-        # add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth) & (np.abs(curr_depth - next_depth) < 0.05)
+        points3d_cam_next, _ = map_depth_to_other_camera(next_frame.depth, next_frame.K, next_frame.cam2world, curr_frame.cam2world)
+        points3d_cam_next = points3d_cam_next[uv_next[..., 1], uv_next[..., 0]].reshape(-1, 3)
+
+        next_depth = next_frame.depth[uv_next[..., 1], uv_next[..., 0]]
         add_valid_mask = (next_depth > 0) & ~np.isnan(next_depth)
-        curr_points3d = curr_points3d[add_valid_mask.flatten()]
-        uv_curr_filtered = uv_curr_filtered[add_valid_mask]
-        uv_next_filtered = uv_next_filtered[add_valid_mask]
-        next_depth_filtered = next_depth[add_valid_mask]
+        points3d_cam_curr = points3d_cam_curr[add_valid_mask.flatten()]
+        points3d_cam_next = points3d_cam_next[add_valid_mask.flatten()]
+        uv_curr = uv_curr[add_valid_mask]
+        uv_next = uv_next[add_valid_mask]
 
-        next_points3d, _ = _map_uv_to_world(uv_next_filtered, next_depth_filtered, next_frame.cam2world, next_frame.K)
-        
-        img_diff, dynamic_regions, motion_flow_dense = self._get_dynamic_regions_3d(curr_points3d, next_points3d, video_segment, curr_frame, uv_curr_filtered)
+        uv_next_mapped = map_camera_to_uv(points3d_cam_next, curr_frame.K)
+        motion_flow = uv_next_mapped - uv_curr
+
+        motion_flow_dense = np.zeros_like(optical_flow, dtype=np.float32)
+        motion_flow_dense[uv_curr[..., 1], uv_curr[..., 0]] = motion_flow
+
+        vis_mask = np.ones_like(valid_mask, dtype=np.bool_)
+        visualize_flow(motion_flow_dense, curr_frame.rgb_img, next_frame.rgb_img, vis_mask, f"{filename}_motion_flow.png")
+
+        img_diff, dynamic_regions = self._get_dynamic_regions_3d(motion_flow_dense, video_segment)
         masks = self._generate_masks(curr_frame.rgb_img, dynamic_regions)
-
         if self.config.visualization:
-            visualize_flow(optical_flow, curr_frame.rgb_img, next_frame.rgb_img, np.ones_like(valid_mask), f"{filename}_optical_flow.png")
-            visualize_flow(motion_flow_dense, curr_frame.rgb_img, next_frame.rgb_img, np.ones_like(valid_mask), f"{filename}_motion_flow.png")
+            self._flow_vis.add_new_frame(curr_frame.rgb_img, points3d_cam_curr, uv_curr, motion_flow)
 
-        return masks, (curr_points3d, next_points3d, uv_curr_filtered)
+        points3d_cam_curr_h = np.concatenate((points3d_cam_curr, np.ones((points3d_cam_curr.shape[0], 1))), axis=1)  # [N, 4]
+        points3d_world_curr = (points3d_cam_curr_h @ curr_frame.cam2world.T)[:, :3]
+
+        points3d_cam_next_h = np.concatenate((points3d_cam_next, np.ones((points3d_cam_next.shape[0], 1))), axis=1)  # [N, 4]
+        points3d_world_next = (points3d_cam_next_h @ curr_frame.cam2world.T)[:, :3]
+
+        return masks, (points3d_world_curr, points3d_world_next, uv_curr)
+
+    def _correct_mask_based_on_depth(self, video_segment: dict[int, np.ndarray], depth: np.ndarray) -> dict[int, np.ndarray]:
+        """Correct masks based on depth information."""
+        if video_segment is None:
+            return {}
+        depth_norm = cv2.normalize(depth, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+
+        inpainted = cv2.inpaint(depth_norm, (depth == 0).astype(np.uint8), inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+        depth_inpainted = inpainted.astype(np.float32) / 255.0
+        grad_x = cv2.Sobel(depth_inpainted, cv2.CV_64F, 1, 0, ksize=3)
+        grad_y = cv2.Sobel(depth_inpainted, cv2.CV_64F, 0, 1, ksize=3)
+        depth_grad = np.sqrt(grad_x**2 + grad_y**2)
+
+        corrected_masks: dict[int, np.ndarray] = {}
+        for ann_id, seg_mask in video_segment.items():
+            corrected_mask = seg_mask
+            corrected_mask[depth_grad > 0.2] = 0  # Remove points with high depth gradient
+            corrected_mask = cv2.morphologyEx(corrected_mask.astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3,3), np.uint8))
+            corrected_masks[ann_id] = corrected_mask > 0
+        return corrected_masks
     
     def _extract_rigid_transformations(
             self, 
@@ -499,34 +649,87 @@ class DepthInitialization(BaseInitialization):
             T = estimate_rigid_transform(curr_obj_points3d, next_obj_points3d)
             transfromations[ann_id] = T
         return transfromations
+
+    def _extract_rigid_transformations_ransac(
+            self, 
+            curr_points3d: np.ndarray, 
+            next_points3d: np.ndarray,
+            video_segment: dict[int, np.ndarray], 
+            uv_correspondence: np.ndarray
+        ) -> dict[int, np.ndarray]:
+        """Extract rigid transformations between two frames using RANSAC."""
+        transfromations: dict[int, np.ndarray] = {}
+        for ann_id, seg_mask in video_segment.items():
+            points3d_mask = seg_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]]
+
+            curr_obj_points3d = curr_points3d[points3d_mask]
+            next_obj_points3d = next_points3d[points3d_mask]
+
+            pcd_src = o3d.geometry.PointCloud()
+            pcd_src.points = o3d.utility.Vector3dVector(curr_obj_points3d)
+
+            pcd_dst = o3d.geometry.PointCloud()
+            pcd_dst.points = o3d.utility.Vector3dVector(next_obj_points3d)
+
+            correspondences = np.array([[i, i] for i in range(len(curr_obj_points3d))])
+            correspondences = o3d.utility.Vector2iVector(correspondences)
+
+            result = o3d.pipelines.registration.registration_ransac_based_on_correspondence(
+                pcd_src,
+                pcd_dst,
+                correspondences,
+                max_correspondence_distance=0.005,  # adjust as needed
+                estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPoint(False),
+                ransac_n=3,
+                checkers=[
+                    o3d.pipelines.registration.CorrespondenceCheckerBasedOnDistance(0.05)
+                ],
+                criteria=o3d.pipelines.registration.RANSACConvergenceCriteria(50000, 50)
+            )
+
+            T = result.transformation
+            transfromations[ann_id] = T
+        return transfromations
+
     
-    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+    # TODO: refactor the way how I process segmentation files
+    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
+        downsampling_dir_name = img_filenames[0].parent.name
+
+        segmentation_dir = data_dir / "segmentation_jpg" / downsampling_dir_name
+        segmentation_dir.mkdir(parents=True, exist_ok=True)
+        points_info_file: Path = data_dir / "points_info" / downsampling_dir_name / "points_info.npy"
+        if points_info_file.exists():
+            print(f"Points info already exists at {points_info_file}. Skipping initialization.")
+            return np.load(points_info_file), sorted(str(path) for path in segmentation_dir.glob("*.npy"))
+
         curr_frame: FrameInfo | None = None
         inference_state = self._sam_video_tracker.init_state(video_path=str(img_filenames[0].parent), 
                                                              offload_video_to_cpu=True)
 
-        video_segments = {}
+        video_segments: dict[int, dict]  = {}
         ann_obj_id = 1  # Initialize object ID for SAM tracker
         should_propogate = False
-        first_frame = 200
-        last_frame = 250
-        # first_frame = 0
-        # last_frame = 50
-        # for frame_num in range(len(img_filenames) - 1):
         points_by_frame: dict[int, tuple] = {}
         stride = self.config.frame_stride
-        for frame_num in range(first_frame, last_frame, stride):
+
+        if self.config.visualization:
+            self._flow_vis: VisVisualizer = VisVisualizer(len(img_filenames) - 1)
+
+        first_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, 0)
+        curr_frame = first_frame
+        for frame_num in range(0, len(img_filenames) - stride, stride):
             if should_propogate and frame_num % self.config.video_stride == 0:
                 # Propagate the masks in the video
                 video_segments.update(self._propagate_in_video(inference_state, frame_num, self.config.video_stride - 1))
 
-            if curr_frame is None:
-                curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num) 
             frame_info = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num + stride)
             # masks = self._extract_masks_prev(
             #     curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}"
             # )
-            masks, points_tuple = self._extract_masks_3d(curr_frame, frame_info, video_segments.get(frame_num), f"raft/{frame_num}")
+            video_segment = video_segments.get(frame_num, {})
+            video_segment = self._downscale_masks(video_segment)
+            masks, points_tuple = self._extract_masks_3d(curr_frame, frame_info, video_segment, f"raft/{frame_num}")
             points_by_frame[frame_num] = points_tuple
 
             if len(masks) > 0:
@@ -547,31 +750,55 @@ class DepthInitialization(BaseInitialization):
 
         # Reverse tracking to propogate all masks to the first frame
         if should_propogate:
-            start_propagation = last_frame - stride
-            video_segments.update(self._propagate_in_video(inference_state, start_propagation, start_propagation - first_frame, reverse=True))
+            video_segments.update(self._propagate_in_video(inference_state, frame_num, len(img_filenames)-frame_num))
+            video_segments.update(self._propagate_in_video(inference_state, frame_num, reverse=True))
         
-        points_info: np.ndarray | None = None
-        for frame_num in range(first_frame, last_frame, stride):
-            points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
+        if self.config.visualization:
+            self._flow_vis.cleanup()
 
-            curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
+        segmentation_filenames: list[str] = []
+        points_info: np.ndarray | None = None
+        for frame_num in range(len(img_filenames)):
+            video_segment = video_segments.get(frame_num, {})
+            h, w = cams["height"][frame_num], cams["width"][frame_num]
+            combined_mask = np.zeros((h, w), dtype=np.uint8)
+
+            for ann_id, mask in video_segment.items():
+                combined_mask[mask] = ann_id
+
+            seg_filename = segmentation_dir / f"{img_filenames[frame_num].stem}.npy"
+            np.save(seg_filename, combined_mask)
+            
+            segmentation_filenames.append(str(seg_filename))
+            if frame_num % stride != 0 or frame_num >= len(img_filenames) - stride or frame_num > 0:
+                continue
+
+            video_segment = self._downscale_masks(video_segment)
             # points3d, uv, valid_mask = _map_depth_to_world(
             #     curr_frame.depth, curr_frame.cam2world, curr_frame.K
             # )
-            video_segment = video_segments.get(frame_num)
+            # video_segment = self._correct_mask_based_on_depth(video_segment, curr_frame.depth)
 
-            h, w = curr_frame.rgb_img.shape[:2]
-            final_valid_mask = np.zeros((h, w), dtype=bool)
-            final_valid_mask[uv_correspondence[:, 1], uv_correspondence[:, 0]] = True
-            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, final_valid_mask)
+            curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
+            points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
+            frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, uv_correspondence)
+            points_info = frame_points_info
             # frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, valid_mask)
 
-            transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
-            points_info = self._get_updated_points(points_info, frame_points_info, transformations)
-            if video_segment is not None:
-                save_masks(curr_frame.rgb_img, video_segment.values(), f"raft/{frame_num}.png", borders=True)   
+            # transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
+            # transformations = self._extract_rigid_transformations_ransac(points3d, next_points3d, video_segment, uv_correspondence)
+            # points_info = self._get_updated_points(points_info, frame_points_info, transformations, first_frame.cam2world, first_frame.K, first_frame.rgb_img)
+            # if video_segment is not None:
+                # save_masks(curr_frame.rgb_img, video_segment.values(), f"raft/{frame_num}.png", borders=True)   
+
             print(f"Finished extracting points {frame_num}/{len(img_filenames)}")
-        return points_info
+
+        if self.config.visualization:
+            self._flow_vis.close()
+            
+        points_info_file.parent.mkdir(parents=True, exist_ok=True)
+        np.save(points_info_file, points_info)
+        return points_info, segmentation_filenames
 
     
 @dataclass
@@ -668,7 +895,7 @@ class CoTrackerInitialization(DepthInitialization):
             grid_query_frame=self.config.grid_query_frame,
         )
     
-    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list]) -> torch.Tensor:
+    def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
         window_frames = []
         is_first_step = True
         for frame_num in range(len(img_filenames)):

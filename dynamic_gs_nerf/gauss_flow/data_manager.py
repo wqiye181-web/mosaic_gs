@@ -4,14 +4,15 @@ from typing import Literal, Type, Union
 import torch
 
 from nerfstudio.data.datamanagers.full_images_datamanager import FullImageDatamanager, FullImageDatamanagerConfig
-from nerfstudio.data.datasets.depth_dataset import DepthDataset
+
+from gauss_flow.custom_dataset import CustomDataset, DepthDataset
 
 
 @dataclass
 class ImageTimeDatamanagerConfig(FullImageDatamanagerConfig):
     _target: Type = field(default_factory=lambda: ImageTimeDatamanager)
 
-class ImageTimeDatamanager(FullImageDatamanager[DepthDataset]):
+class ImageTimeDatamanager(FullImageDatamanager[CustomDataset]):
     """
     A datamanager that outputs full images and cameras instead of raybundles. This makes the
     datamanager more lightweight since we don't have to do generate rays. Useful for full-image
