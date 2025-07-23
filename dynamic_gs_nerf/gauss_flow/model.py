@@ -90,7 +90,7 @@ class GaussFlowModelConfig(SplatfactoModelConfig):
 
     sh_degree: int = 0
     output_depth_during_training: bool = True
-    depth_lambda: float = 0.05
+    depth_lambda: float = 0.5
     add_loss_lambda: float = 0.01
     segm_loss_lambda: float = 0.01
     instance_loss_lambda: float = 1.0
@@ -270,13 +270,13 @@ class GaussFlowModel(SplatfactoModel):
     @property
     def optimization_mode(self) -> OptimizationMode:
         """Returns the current optimization mode based on the step."""
-        return OptimizationMode.DYNAMIC if self.training else OptimizationMode.ALL
+        # return OptimizationMode.ALL
         if self.config.is_default:
             return OptimizationMode.DEFAULT
         if self.static_step < self.config.static_strategy_config.max_num_iterations:           
             return OptimizationMode.STATIC
+        # return OptimizationMode.DYNAMIC
         return OptimizationMode.DYNAMIC if self.training else OptimizationMode.ALL
-        # return OptimizationMode.ALL
 
     def step_cb(self, optimizers: Optimizers, step):
         if self.optimization_mode != OptimizationMode.STATIC:
@@ -476,7 +476,7 @@ class GaussFlowModel(SplatfactoModel):
         self._additional_loss = 0
         self._instance_isometry_loss = 0.0
         
-        time_t = 1.0 - time_t
+        # time_t = 1.0 - time_t
         means, mean_diff = self.dynamic_means(time_t)  # [N, 3]
         quats, quat_diff = self.dynamic_quats(time_t)  # [N, 4]
         scales = self.scales  # [N, 3]
@@ -691,20 +691,7 @@ class GaussFlowModel(SplatfactoModel):
             gt_depth = self.get_gt_img(batch["depth_image"])
             pred_depth_norm, gt_depth_norm = normalize_depths(outputs["depth"][depth_mask], gt_depth[depth_mask])
             loss_dict["depth_loss"] = self.config.depth_lambda * torch.abs(gt_depth_norm - pred_depth_norm).mean()
-            if self.config.debug:
-                from pathlib import Path
-                import matplotlib.pyplot as plt
-                import numpy as np
-                import cv2
-                mode = "dynamic" if self.optimization_mode == OptimizationMode.DYNAMIC else "static"
-                img_results = Path("/cluster/home/smorkva/workspace/vis_images") / f"train_debug_{mode}"
-                img_results.mkdir(parents=True, exist_ok=True)
-
-                combined_rgb = torch.cat([gt_img, pred_img], dim=1)
-                opt_step = self.static_step if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_step
-                with torch.no_grad():
-                    cv2.imwrite(str(img_results / f"{opt_step:06d}.png"), (combined_rgb.cpu().numpy() * 255).astype(np.uint8))
-
+            
         loss_dict["additional_loss"] = self._additional_loss 
         loss_dict["instance_isometry_loss"] = self._instance_isometry_loss
         if "seg_image" in batch and self.optimization_mode != OptimizationMode.STATIC:
@@ -715,6 +702,22 @@ class GaussFlowModel(SplatfactoModel):
             gt_segmentation = seg_image.flatten().long()  # [B*H*W]
             nll_loss = F.nll_loss(torch.log(pred_probs[foreground_mask] + 1e-8), gt_segmentation[foreground_mask]).item()
             loss_dict["segmentation_loss"] = self.config.segm_loss_lambda * nll_loss
+
+        if self.config.debug:
+            from pathlib import Path
+            import matplotlib.pyplot as plt
+            import numpy as np
+            import cv2
+            mode = "dynamic" if self.optimization_mode == OptimizationMode.DYNAMIC else "static"
+            img_results = Path("/cluster/home/smorkva/workspace/vis_images") / f"train_debug_{mode}"
+            img_results.mkdir(parents=True, exist_ok=True)
+
+            # combined_rgb = torch.cat([gt_img, pred_img], dim=1)
+            combined_rgb_depth = torch.cat([gt_img, gt_depth.expand(*gt_img.shape)], dim=1)
+            opt_step = self.static_step if self.optimization_mode == OptimizationMode.STATIC else self.dynamic_step
+            with torch.no_grad():
+                cv2.imwrite(str(img_results / f"{opt_step:06d}.png"), (combined_rgb_depth.cpu().numpy() * 255).astype(np.uint8))
+
         return loss_dict
     
     def _default_loss_dict(self, gt_img: torch.Tensor, pred_img: torch.Tensor, l1_mask: torch.Tensor) -> dict[str, torch.Tensor]:

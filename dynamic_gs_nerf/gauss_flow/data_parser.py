@@ -212,8 +212,7 @@ class DynamicGSParser(DataParser):
             cams["width"].append(cam_json["image_size"][0] // d)
             cams["times"].append(time_ids[idx] / self._time_max)
             cams["camera_ids"].append(self._metadata_by_ids[frame].camera_id)
-            # cams["indices"].append(time_ids[idx])
-            cams["indices"].append(time_ids[idx] / 4)
+            cams["indices"].append(time_ids[idx])
 
         if not image_filenames[0].exists():
             CONSOLE.print(f"downscale factor {d}x not exist, converting")
@@ -244,6 +243,12 @@ class DynamicGSParser(DataParser):
                     continue
 
                 depth = np.load(org_depth_file).astype(np.float32)
+
+                depth = np.where(np.isinf(depth), 0, depth)
+                invalid_mask = (depth == 0).astype(np.uint8)
+
+                depth = cv2.inpaint(depth, invalid_mask, 1, cv2.INPAINT_TELEA)
+                depth = cv2.bilateralFilter(depth, d=5, sigmaColor=20, sigmaSpace=10)
                 downscaled_depth = cv2.resize(depth, (width, height), interpolation=cv2.INTER_NEAREST)
                 np.save(target_depth_file, downscaled_depth)
 

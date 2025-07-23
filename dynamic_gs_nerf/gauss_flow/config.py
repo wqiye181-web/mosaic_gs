@@ -78,10 +78,10 @@ gs_optimizers = {
     #     "scheduler": None,
     # },
     "mean_deform": {
-        "optimizer": AdamOptimizerConfig(lr=1e-3, eps=1e-15),
+        "optimizer": AdamOptimizerConfig(lr=1e-4, eps=1e-15),
         "scheduler": ExponentialDecaySchedulerConfig(
             lr_final=1e-6,
-            max_steps=15000,
+            max_steps=30000,
         ),
     },
     "quat_deform": {

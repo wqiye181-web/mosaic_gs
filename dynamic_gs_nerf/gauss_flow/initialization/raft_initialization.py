@@ -593,6 +593,9 @@ class DepthInitialization(BaseInitialization):
         motion_flow_dense = np.zeros_like(optical_flow, dtype=np.float32)
         motion_flow_dense[uv_curr[..., 1], uv_curr[..., 0]] = motion_flow
 
+        vis_mask = np.ones_like(valid_mask, dtype=np.bool_)
+        visualize_flow(motion_flow_dense, curr_frame.rgb_img, next_frame.rgb_img, vis_mask, f"{filename}_motion_flow.png")
+
         img_diff, dynamic_regions = self._get_dynamic_regions_3d(motion_flow_dense, video_segment)
         masks = self._generate_masks(curr_frame.rgb_img, dynamic_regions)
         if self.config.visualization:
@@ -693,7 +696,7 @@ class DepthInitialization(BaseInitialization):
     def get_init_points(self, img_filenames: list[Path], depth_filenames: list[Path], cams: dict[str, list], data_dir: Path) -> torch.Tensor:
         downsampling_dir_name = img_filenames[0].parent.name
 
-        segmentation_dir = data_dir / "segmentation" / downsampling_dir_name
+        segmentation_dir = data_dir / "segmentation_jpg" / downsampling_dir_name
         segmentation_dir.mkdir(parents=True, exist_ok=True)
         points_info_file: Path = data_dir / "points_info" / downsampling_dir_name / "points_info.npy"
         if points_info_file.exists():
@@ -767,7 +770,7 @@ class DepthInitialization(BaseInitialization):
             np.save(seg_filename, combined_mask)
             
             segmentation_filenames.append(str(seg_filename))
-            if frame_num % stride != 0 or frame_num >= len(img_filenames) - stride:
+            if frame_num % stride != 0 or frame_num >= len(img_filenames) - stride or frame_num > 0:
                 continue
 
             video_segment = self._downscale_masks(video_segment)
@@ -779,11 +782,12 @@ class DepthInitialization(BaseInitialization):
             curr_frame = self._extract_frame_info(img_filenames, depth_filenames, cams, frame_num)
             points3d, next_points3d, uv_correspondence = points_by_frame[frame_num]
             frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, uv_correspondence)
+            points_info = frame_points_info
             # frame_points_info = self._get_frame_points(points3d, curr_frame.rgb_img, video_segment, valid_mask)
 
             # transformations = self._extract_rigid_transformations(points3d, next_points3d, video_segment, uv_correspondence)
-            transformations = self._extract_rigid_transformations_ransac(points3d, next_points3d, video_segment, uv_correspondence)
-            points_info = self._get_updated_points(points_info, frame_points_info, transformations, first_frame.cam2world, first_frame.K, first_frame.rgb_img)
+            # transformations = self._extract_rigid_transformations_ransac(points3d, next_points3d, video_segment, uv_correspondence)
+            # points_info = self._get_updated_points(points_info, frame_points_info, transformations, first_frame.cam2world, first_frame.K, first_frame.rgb_img)
             # if video_segment is not None:
                 # save_masks(curr_frame.rgb_img, video_segment.values(), f"raft/{frame_num}.png", borders=True)   
 

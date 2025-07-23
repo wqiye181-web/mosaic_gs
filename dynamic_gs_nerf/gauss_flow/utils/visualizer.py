@@ -179,7 +179,7 @@ class VisVisualizer(BaseVisualizer):
     def __init__(self, max_frames: int = 100):
         super().__init__()
 
-        self.server = viser.ViserServer(port=7007)
+        self.server = viser.ViserServer(port=7008)
         self.num_frames = max_frames
         self._add_gui()
         self._blend_lambda = 0.7
