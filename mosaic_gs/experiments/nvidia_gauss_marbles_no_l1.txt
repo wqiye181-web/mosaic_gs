@@ -1,0 +1,12 @@
+METHOD_ARGS="\
+--optimizers.d_means.optimizer.lr=1.6e-4 \
+--optimizers.d_means.scheduler.lr-final=1.6e-7 \
+--pipeline.model.depth_lambda=0.2"
+
+PARSER_ARGS="\
+--initializationcfg.tracker_mode=bootstapir \
+--initializationcfg.should_reload_masks=True \
+--initializationcfg.num_subset_images=30 \
+--initializationcfg.fourier_degree=24 \
+--should_normalize_to_box=True \
+--with_covisibility_masks=True"

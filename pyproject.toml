@@ -1,0 +1,29 @@
+[project]
+name = "mosaic_gs"
+version = "0.0.1"
+license = { file = "LICENSE" }
+
+dependencies = [
+    # nerfstudio must be installed manually before this package (see README).
+    # It is intentionally omitted here so that pip does not overwrite the editable
+    # clone with the PyPI release. Tested with nerfstudio==1.1.5.
+    "fpsample<1.0.0",
+    "gsplat==1.5.3",
+    "einshape",
+    "lpips",
+    "kmeans-pytorch",
+    "pytorch-msssim",
+]
+
+
+[tool.setuptools.packages.find]
+include = ["mosaic_gs*"]
+
+[project.entry-points.'nerfstudio.method_configs']
+gsplat_nv = 'mosaic_gs.config:GSplat_NV'
+gauss_flow_nv = 'mosaic_gs.config:GaussFlow_NV'
+mosaic_gs_nv = 'mosaic_gs.config:Mosaic_GS_NV'
+
+gsplat_ros = 'mosaic_gs.config:GSplat_ROS'
+gauss_flow_ros = 'mosaic_gs.config:GaussFlow_ROS'
+mosaic_gs_ros = 'mosaic_gs.config:Mosaic_GS_ROS'

@@ -1,0 +1,12 @@
+METHOD_ARGS="
+--pipeline.model.rigidity_lambda=0 \
+--pipeline.model.with_camera_optimization=False \
+--pipeline.model.visualize_add_apps=False"
+
+PARSER_ARGS="\
+--initializationcfg.tracker_mode=bootstapir \
+--initializationcfg.sampson_threshold=3 \
+--initializationcfg.should_reload_masks=False \
+--should_normalize_to_box=False \
+--scene_scale=4 \
+--use_mosca_cameras=True"
