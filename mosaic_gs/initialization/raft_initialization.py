@@ -38,7 +38,7 @@ from mosaic_gs.utils.camera_torch import project_to_world
 from mosaic_gs.deformation_models.gauss_flow import expand_time_range_to_polyfourier
 from mosaic_gs.utils.strategy import get_lapla_norm
 
-from nerfstudio.utils.spherical_harmonics import RGB2SH
+from nerfstudio.models.splatfacto import RGB2SH
 from nerfstudio.cameras.cameras import Cameras, CameraType
 
 import pdb

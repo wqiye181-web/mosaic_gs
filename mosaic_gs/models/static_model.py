@@ -10,7 +10,7 @@ from nerfstudio.engine.optimizers import Optimizers
 from nerfstudio.cameras.cameras import Cameras
 from nerfstudio.models.base_model import Model
 from nerfstudio.configs.base_config import InstantiateConfig
-from nerfstudio.utils.spherical_harmonics import RGB2SH, SH2RGB, num_sh_bases
+from nerfstudio.models.splatfacto import RGB2SH, SH2RGB, num_sh_bases
 
 from gsplat.strategy import DefaultStrategy
 

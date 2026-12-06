@@ -26,7 +26,7 @@ from nerfstudio.configs.base_config import InstantiateConfig
 from nerfstudio.models.base_model import Model
 from nerfstudio.models.splatfacto import get_viewmat
 from nerfstudio.model_components.lib_bilagrid import color_correct
-from nerfstudio.utils.spherical_harmonics import RGB2SH, SH2RGB
+from nerfstudio.models.splatfacto import RGB2SH, SH2RGB
 
 from mosaic_gs.models.static_model import StaticGSModel, StaticGSModelConfig
 from mosaic_gs.models.dynamic_model import DynamicModel, DynamicModelConfig
