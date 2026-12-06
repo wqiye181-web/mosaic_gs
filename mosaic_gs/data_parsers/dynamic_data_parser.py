@@ -297,7 +297,9 @@ class DynamicGSParser(DataParser):
         org_img_dir = self.data / "rgb/1x"
         org_depth_dir = self.data / "depth" / "1x"
         org_depth_dir = org_depth_dir if org_depth_dir.exists() else self.data / "depth" / "2x"
-        should_load_depth = org_depth_dir.parent.exists()
+        # Novel-view evaluation uses images and official covisibility masks;
+        # loading test depth here would only create multi-GB zero placeholders.
+        should_load_depth = org_depth_dir.parent.exists() and split == "train"
 
         covisible_masks_dir = self.data / "covisible" / f"{d}x" / "val"
         should_load_covisible = covisible_masks_dir.exists() and split != "train"
