@@ -602,15 +602,17 @@ def _propagate_object(
     joint_radius = max(params.joint_radius_ratio * scale, 1e-5)
 
     def prediction(
-        frame: int, source_frame: int, transform_key: tuple[int, int], inverse: bool
+        source_values: torch.Tensor,
+        transform_key: tuple[int, int],
+        inverse: bool,
     ) -> torch.Tensor | None:
         parent = parent_transforms.get(transform_key)
         if parent is None:
             return None
         parent_output = (
-            _apply_inverse(points[:, source_frame], parent)
+            _apply_inverse(source_values, parent)
             if inverse
-            else _apply_forward(points[:, source_frame], parent)
+            else _apply_forward(source_values, parent)
         )
         if num_parts == 1:
             return parent_output
@@ -624,9 +626,9 @@ def _propagate_object(
             if not bool(mask.any()):
                 continue
             local_output = (
-                _apply_inverse(points[:, source_frame], local)
+                _apply_inverse(source_values, local)
                 if inverse
-                else _apply_forward(points[:, source_frame], local)
+                else _apply_forward(source_values, local)
             )
             supported = local["support"]
             confidence = supported / (
@@ -645,9 +647,9 @@ def _propagate_object(
                         continue
                     selected = neighbor_mask & (nearest_part == int(neighbor))
                     neighbor_pred = (
-                        _apply_inverse(points[selected, source_frame], neighbor_transform)
+                        _apply_inverse(source_values[selected], neighbor_transform)
                         if inverse
-                        else _apply_forward(points[selected, source_frame], neighbor_transform)
+                        else _apply_forward(source_values[selected], neighbor_transform)
                     )
                     local_pred = blended[selected]
                     midpoint = 0.5 * (local_pred + neighbor_pred)
@@ -668,7 +670,7 @@ def _propagate_object(
         previous = current - stride
         key = (previous, current)
         source_mask = interp_visibility[:, previous]
-        predicted = prediction(current, previous, key, inverse=False)
+        predicted = prediction(result[:, previous], key, inverse=False)
         if predicted is None:
             continue
         result[source_mask, current] = predicted[source_mask]
@@ -680,7 +682,7 @@ def _propagate_object(
         source_mask = (~interp_visibility[:, previous]) & interp_visibility[:, current]
         if not bool(source_mask.any()):
             continue
-        predicted = prediction(previous, current, key, inverse=True)
+        predicted = prediction(result[:, current], key, inverse=True)
         if predicted is None:
             continue
         result[source_mask, previous] = predicted[source_mask]
