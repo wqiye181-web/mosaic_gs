@@ -47,7 +47,8 @@ def _articulated_fixture() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     )
     left_translation = global_translation.clone()
     right_translation = global_translation + torch.stack(
-        [0.0, 0.05 * anchor_index, 0.015 * anchor_index], dim=1
+        [torch.zeros_like(anchor_index), 0.05 * anchor_index, 0.015 * anchor_index],
+        dim=1,
     )
 
     trajectories = torch.zeros(num_frames, canonical.shape[0], 3)
