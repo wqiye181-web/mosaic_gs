@@ -1,0 +1,25 @@
+METHOD_ARGS="
+--pipeline.model.rigidity_lambda=0 \
+--pipeline.model.with_camera_optimization=False \
+--pipeline.model.visualize_add_apps=False"
+
+PARSER_ARGS="\
+--downscale_factor=1 \
+--initializationcfg.tracker_mode=bootstapir \
+--initializationcfg.sampson_threshold=3 \
+--initializationcfg.should_reload_masks=False \
+--initializationcfg.use_halr=False \
+--initializationcfg.halr_rigid_inlier_threshold=0.88 \
+--initializationcfg.halr_rigid_residual_threshold=0.035 \
+--initializationcfg.halr_min_points=15 \
+--initializationcfg.halr_max_points=2048 \
+--initializationcfg.halr_max_parts=4 \
+--initializationcfg.halr_temporal_samples=32 \
+--initializationcfg.halr_epsilon_local=0.02 \
+--initializationcfg.halr_min_split_gain=0.0 \
+--initializationcfg.halr_parent_strength=1.0 \
+--initializationcfg.halr_joint_lambda=0.2 \
+--initializationcfg.halr_joint_radius_ratio=0.12 \
+--should_normalize_to_box=False \
+--scene_scale=4 \
+--use_mosca_cameras=True"
