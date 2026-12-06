@@ -35,8 +35,15 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     rgb_dir = destination / "rgb" / "1x"
     depth_dir = destination / "depth" / "1x"
     camera_dir = destination / "camera"
-    covisible_dir = destination / "covisible" / f"{downscale}x" / "val"
-    for directory in (rgb_dir, depth_dir, camera_dir, covisible_dir):
+    covisible_1x_dir = destination / "covisible" / "1x" / "val"
+    covisible_downscaled_dir = destination / "covisible" / f"{downscale}x" / "val"
+    for directory in (
+        rgb_dir,
+        depth_dir,
+        camera_dir,
+        covisible_1x_dir,
+        covisible_downscaled_dir,
+    ):
         directory.mkdir(parents=True, exist_ok=True)
 
     for image_path in train_images + test_images:
@@ -45,9 +52,29 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     for depth_path in _files(source / "sensor_depth"):
         _link(depth_path, depth_dir / depth_path.name)
 
+    first_camera = json.loads(
+        (source / "cameras" / f"{train_ids[0]}.json").read_text(encoding="utf-8")
+    )
+    first_image = cv2.imread(str(train_images[0]))
+    if first_image is None:
+        raise FileNotFoundError(f"Cannot read {train_images[0]}")
+    actual_height, actual_width = first_image.shape[:2]
+    intrinsic_scale = actual_width / first_camera["image_size"][0]
+
     for camera_dir_name in ("cameras", "test_cameras"):
         for camera_path in sorted((source / camera_dir_name).glob("*.json")):
-            _link(camera_path, camera_dir / camera_path.name)
+            camera_data = json.loads(camera_path.read_text(encoding="utf-8"))
+            camera_data["focal_length"] *= intrinsic_scale
+            camera_data["principal_point"] = [
+                value * intrinsic_scale for value in camera_data["principal_point"]
+            ]
+            camera_data["image_size"] = [
+                int(round(value * intrinsic_scale))
+                for value in camera_data["image_size"]
+            ]
+            (camera_dir / camera_path.name).write_text(
+                json.dumps(camera_data), encoding="utf-8"
+            )
 
     train_ids = [path.stem for path in train_images]
     test_ids = [path.stem for path in test_images]
@@ -80,8 +107,10 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     )
 
     for mask_path in _files(source / "test_covisible"):
-        destination_mask = covisible_dir / mask_path.name
-        if destination_mask.exists():
+        original_mask = covisible_1x_dir / mask_path.name
+        _link(mask_path, original_mask)
+        destination_mask = covisible_downscaled_dir / mask_path.name
+        if destination_mask.exists() or downscale == 1:
             continue
         mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
         if mask is None:
@@ -95,6 +124,7 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
         "scene": source.name,
         "train_frames": len(train_ids),
         "test_frames": len(test_ids),
+        "intrinsic_scale": intrinsic_scale,
         "destination": str(destination),
     }
 
