@@ -52,6 +52,12 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     for depth_path in _files(source / "sensor_depth"):
         _link(depth_path, depth_dir / depth_path.name)
 
+    train_ids = [path.stem for path in train_images]
+    test_ids = [path.stem for path in test_images]
+    all_ids = sorted(train_ids + test_ids)
+    if len(all_ids) != len(set(all_ids)):
+        raise ValueError(f"Duplicate frame IDs in {source}")
+
     first_camera = json.loads(
         (source / "cameras" / f"{train_ids[0]}.json").read_text(encoding="utf-8")
     )
@@ -75,12 +81,6 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
             (camera_dir / camera_path.name).write_text(
                 json.dumps(camera_data), encoding="utf-8"
             )
-
-    train_ids = [path.stem for path in train_images]
-    test_ids = [path.stem for path in test_images]
-    all_ids = sorted(train_ids + test_ids)
-    if len(all_ids) != len(set(all_ids)):
-        raise ValueError(f"Duplicate frame IDs in {source}")
 
     metadata = {}
     for frame_id in all_ids:
