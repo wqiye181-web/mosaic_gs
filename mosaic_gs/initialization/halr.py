@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 
-HALR_VERSION = "1.0.0"
+HALR_VERSION = "1.0.1"
 
 
 @dataclass(frozen=True)
@@ -890,6 +890,20 @@ def refine_halr(
                 scale,
                 params,
             )
+            if len(sampled_clusters) == 1:
+                # A failed rigidity gate explicitly requests local
+                # decomposition. Keep the normalized-cut split even when
+                # real depth noise prevents the minimum gain threshold.
+                forced_split = _normalized_cut(
+                    affinity,
+                    torch.arange(
+                        sampled_points.shape[0],
+                        device=sampled_points.device,
+                    ),
+                    params.min_points,
+                )
+                if forced_split is not None:
+                    sampled_clusters = list(forced_split)
             clusters = [sampled[cluster] for cluster in sampled_clusters]
 
         assignments, nearest_part, nearest_dist = _assign_parts(
