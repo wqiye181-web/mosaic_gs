@@ -30,8 +30,10 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     if not train_images or not test_images:
         raise FileNotFoundError(f"Missing train/test images in {source}")
 
-    rgb_dir = destination / "rgb" / f"{downscale}x"
-    depth_dir = destination / "depth" / f"{downscale}x"
+    # The parser always resolves raw RGB/depth through the 1x source paths
+    # before creating its project-specific downscaled copies.
+    rgb_dir = destination / "rgb" / "1x"
+    depth_dir = destination / "depth" / "1x"
     camera_dir = destination / "camera"
     covisible_dir = destination / "covisible" / f"{downscale}x" / "val"
     for directory in (rgb_dir, depth_dir, camera_dir, covisible_dir):
