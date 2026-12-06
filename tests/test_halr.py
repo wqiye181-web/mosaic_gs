@@ -85,9 +85,7 @@ def _articulated_fixture() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     for frame in range(stride, num_frames, stride):
         if (frame // stride) % 3 == 0:
             visibility[right_mask, frame] = False
-    segmentation_ids = torch.zeros((canonical.shape[0], 1), dtype=torch.int64)
-    segmentation_ids[:num_per_part] = 1
-    segmentation_ids[num_per_part:] = 2
+    segmentation_ids = torch.ones((canonical.shape[0], 1), dtype=torch.int64)
     return trajectories, visibility, segmentation_ids
 
 
