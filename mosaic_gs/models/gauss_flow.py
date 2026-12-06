@@ -30,7 +30,6 @@ from nerfstudio.data.scene_box import OrientedBox
 from nerfstudio.model_components.lib_bilagrid import BilateralGrid, color_correct
 from nerfstudio.engine.callbacks import TrainingCallback, TrainingCallbackAttributes, TrainingCallbackLocation
 from nerfstudio.cameras.cameras import Cameras
-from nerfstudio.utils.math import k_nearest_sklearn, random_quat_tensor
 from nerfstudio.utils.rich_utils import CONSOLE
 from nerfstudio.model_components.lib_bilagrid import color_correct
 from nerfstudio.models.splatfacto import SplatfactoModelConfig, SplatfactoModel, get_viewmat, random_quat_tensor, num_sh_bases, RGB2SH
@@ -40,6 +39,22 @@ from nerfstudio.model_components.lib_bilagrid import BilateralGrid, color_correc
 from mosaic_gs.utils.eval_metrics import compute_masked_psnr, compute_ssim, get_compute_lpips
 from mosaic_gs.deformation_models.gauss_flow import expand_time_range_to_polyfourier, get_dddm_params, get_polyfourier_fitting_deformation
 from mosaic_gs.utils.quaternions import normalize_quat, quaternion_multiply, align_quaternion_signs
+
+
+def k_nearest_sklearn(x: torch.Tensor, k: int):
+    """Return k nearest neighbors, excluding each query point itself."""
+
+    from sklearn.neighbors import NearestNeighbors
+
+    x_np = x.detach().cpu().numpy()
+    neighbors = NearestNeighbors(
+        n_neighbors=k + 1, algorithm="auto", metric="euclidean"
+    ).fit(x_np)
+    distances, indices = neighbors.kneighbors(x_np)
+    return (
+        distances[:, 1:].astype(np.float32),
+        indices[:, 1:].astype(np.float32),
+    )
 
 @dataclass
 class CameraRasterize:
