@@ -42,7 +42,8 @@ def _articulated_fixture() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     left_angle = global_angle + 0.22 * anchor_index
     right_angle = global_angle - 0.28 * anchor_index
     global_translation = torch.stack(
-        [0.025 * anchor_index, 0.012 * anchor_index, 0.0], dim=1
+        [0.025 * anchor_index, 0.012 * anchor_index, torch.zeros_like(anchor_index)],
+        dim=1,
     )
     left_translation = global_translation.clone()
     right_translation = global_translation + torch.stack(
