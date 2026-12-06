@@ -605,19 +605,26 @@ def _propagate_object(
         source_values: torch.Tensor,
         transform_key: tuple[int, int],
         inverse: bool,
-    ) -> torch.Tensor | None:
+    ) -> tuple[torch.Tensor | None, torch.Tensor]:
         parent = parent_transforms.get(transform_key)
         if parent is None:
-            return None
+            return None, torch.zeros(
+                assignments.shape[0], dtype=torch.bool, device=assignments.device
+            )
         parent_output = (
             _apply_inverse(source_values, parent)
             if inverse
             else _apply_forward(source_values, parent)
         )
         if num_parts == 1:
-            return parent_output
+            return parent_output, torch.ones(
+                assignments.shape[0], dtype=torch.bool, device=assignments.device
+            )
 
         output = parent_output.clone()
+        valid_prediction = torch.zeros(
+            assignments.shape[0], dtype=torch.bool, device=assignments.device
+        )
         for part in range(num_parts):
             local = local_transforms[part].get(transform_key)
             if local is None:
@@ -631,10 +638,14 @@ def _propagate_object(
                 else _apply_forward(source_values, local)
             )
             supported = local["support"]
-            confidence = supported / (
-                supported + params.parent_strength * max(params.min_points, 1)
+            parent_weight = min(
+                1.0,
+                params.parent_strength
+                * math.exp(-supported / max(params.min_points, 1)),
             )
-            confidence *= np.clip(local["inlier_rate"], 0.0, 1.0)
+            confidence = (1.0 - parent_weight) * np.clip(
+                local["inlier_rate"], 0.0, 1.0
+            )
             blended = confidence * local_output + (1.0 - confidence) * parent_output
 
             neighbor_mask = mask & (nearest_part >= 0) & (nearest_part != part)
@@ -664,17 +675,21 @@ def _propagate_object(
                         (1.0 - weight[:, None]) * local_pred + weight[:, None] * midpoint
                     )
             output[mask] = blended[mask]
-        return output
+            valid_prediction[mask] = True
+        return output, valid_prediction
 
     for current in frames:
         previous = current - stride
         key = (previous, current)
         source_mask = interp_visibility[:, previous]
-        predicted = prediction(result[:, previous], key, inverse=False)
+        predicted, valid_prediction = prediction(
+            result[:, previous], key, inverse=False
+        )
         if predicted is None:
             continue
-        result[source_mask, current] = predicted[source_mask]
-        interp_visibility[source_mask, current] = True
+        update_mask = source_mask & valid_prediction
+        result[update_mask, current] = predicted[update_mask]
+        interp_visibility[update_mask, current] = True
 
     for current in reversed(frames):
         previous = current - stride
@@ -682,11 +697,14 @@ def _propagate_object(
         source_mask = (~interp_visibility[:, previous]) & interp_visibility[:, current]
         if not bool(source_mask.any()):
             continue
-        predicted = prediction(result[:, current], key, inverse=True)
+        predicted, valid_prediction = prediction(
+            result[:, current], key, inverse=True
+        )
         if predicted is None:
             continue
-        result[source_mask, previous] = predicted[source_mask]
-        interp_visibility[source_mask, previous] = True
+        update_mask = source_mask & valid_prediction
+        result[update_mask, previous] = predicted[update_mask]
+        interp_visibility[update_mask, previous] = True
 
     return result, interp_visibility
 

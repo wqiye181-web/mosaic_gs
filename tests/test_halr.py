@@ -6,6 +6,7 @@ import math
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from mosaic_gs.initialization.halr import HALRParams, refine_halr
@@ -89,6 +90,24 @@ def _articulated_fixture() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return trajectories, visibility, segmentation_ids
 
 
+def _interpolate_visibility(
+    points: torch.Tensor, visibility: torch.Tensor
+) -> torch.Tensor:
+    """Mirror the downstream interpolation used before Poly-Fourier fitting."""
+
+    result = points.clone()
+    time = np.linspace(0.0, 1.0, points.shape[1])
+    for point_index in range(points.shape[0]):
+        visible_time = time[visibility[point_index].cpu().numpy()]
+        if visible_time.shape[0] < 2:
+            continue
+        for coordinate in range(3):
+            values = points[point_index, visibility[point_index], coordinate].numpy()
+            interpolated = np.interp(time, visible_time, values)
+            result[point_index, :, coordinate] = torch.from_numpy(interpolated)
+    return result
+
+
 def test_halr_recovers_articulated_parts() -> None:
     trajectories, visibility, segmentation_ids = _articulated_fixture()
     params = HALRParams(
@@ -119,19 +138,14 @@ def test_halr_recovers_articulated_parts() -> None:
 
     part_counts = [item["num_parts"] for item in metadata["objects"]]
     assert max(part_counts) >= 2, metadata
-    source_valid = visibility[:, :-2]
-    source_valid = (
-        torch.nn.functional.pad(source_valid, (0, 2), value=False)
-        | torch.nn.functional.pad(visibility[:, 2:], (2, 0), value=False)
-    )
+    final_points = _interpolate_visibility(refined, interpolated_visibility)
     predicted_frames = slice(2, None)
     error = torch.linalg.vector_norm(
-        refined[:, predicted_frames] - trajectories[:, predicted_frames], dim=-1
+        final_points[:, predicted_frames] - trajectories[:, predicted_frames], dim=-1
     )
-    valid = visibility[:, :-2] & interpolated_visibility[:, 2:]
+    valid = interpolated_visibility[:, 2:]
     mean_error = error[valid].mean().item()
     assert mean_error < 0.02, (mean_error, metadata)
-    assert interpolated_visibility[:, 2:][visibility[:, :-2]].all()
 
 
 def test_rigid_gate_keeps_single_part() -> None:
