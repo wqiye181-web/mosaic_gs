@@ -342,6 +342,10 @@ class DepthInitializationConfig(BaseInitializationConfig):
     """Video stride for processing video frames."""
     segmentation_threshold: float = 0.8
     """Threshold for segmentation masks to consider a region as dynamic."""
+    sam2_checkpoint: str | None = None
+    """Optional local SAM2 checkpoint; falls back to Hugging Face when unset."""
+    sam2_model_cfg: str = "configs/sam2/sam2_hiera_l.yaml"
+    """SAM2 model config used with a local checkpoint."""
     countour_area_threshold: float = 0.02
     """Threshold for contour area to consider a region as dynamic."""
     visualization: bool = False
@@ -392,12 +396,34 @@ class DepthInitialization(BaseInitialization):
 
     def __init__(self, config: DepthInitializationConfig):
         super().__init__(config)
-        self._sam_img_predictor = SAM2ImagePredictor.from_pretrained("facebook/sam2-hiera-large", 
-                                                                     device=self.config.device, 
-                                                                     mode="eval")
-        self._sam_video_tracker = SAM2VideoPredictor.from_pretrained("facebook/sam2-hiera-large",
-                                                                     device=self.config.device,  
-                                                                     mode="eval")
+        sam2_checkpoint = self.config.sam2_checkpoint
+        if sam2_checkpoint and Path(sam2_checkpoint).is_file():
+            from sam2.build_sam import build_sam2, build_sam2_video_predictor
+
+            sam2_model = build_sam2(
+                self.config.sam2_model_cfg,
+                sam2_checkpoint,
+                device=self.config.device,
+                mode="eval",
+            )
+            self._sam_img_predictor = SAM2ImagePredictor(sam2_model)
+            self._sam_video_tracker = build_sam2_video_predictor(
+                self.config.sam2_model_cfg,
+                sam2_checkpoint,
+                device=self.config.device,
+                mode="eval",
+            )
+        else:
+            self._sam_img_predictor = SAM2ImagePredictor.from_pretrained(
+                "facebook/sam2-hiera-large",
+                device=self.config.device,
+                mode="eval",
+            )
+            self._sam_video_tracker = SAM2VideoPredictor.from_pretrained(
+                "facebook/sam2-hiera-large",
+                device=self.config.device,
+                mode="eval",
+            )
         self._flow_vis: VisVisualizer | None = None
         radius = 3
         self.disc_kernel = torch.zeros(1, 1, 2 * radius + 1, 2 * radius + 1)
