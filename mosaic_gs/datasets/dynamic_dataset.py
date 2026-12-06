@@ -17,7 +17,7 @@ class CustomDataset(DepthDataset):
     """
 
     def __init__(self, dataparser_outputs: DataparserOutputs, scale_factor: float = 1.0, cache_compressed_images: bool = False):
-        super().__init__(dataparser_outputs, scale_factor, cache_compressed_images)
+        super().__init__(dataparser_outputs, scale_factor)
         self.segmentation_filenames: list[str] | None = self.metadata.get("segmentation_filenames", None)
         self.covisible_masks: list[str] | None = self.metadata.get("covisible_masks", None)
 

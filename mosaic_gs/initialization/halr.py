@@ -37,7 +37,7 @@ class HALRParams:
     temporal_samples: int = 32
     sigma_quantile: float = 0.35
     epsilon_local: float = 0.02
-    min_split_gain: float = 0.08
+    min_split_gain: float = 0.0
     parent_strength: float = 1.0
     joint_lambda: float = 0.2
     joint_radius_ratio: float = 0.12

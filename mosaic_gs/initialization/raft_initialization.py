@@ -379,7 +379,7 @@ class DepthInitializationConfig(BaseInitializationConfig):
     halr_temporal_samples: int = 32
     halr_sigma_quantile: float = 0.35
     halr_epsilon_local: float = 0.02
-    halr_min_split_gain: float = 0.08
+    halr_min_split_gain: float = 0.0
     halr_parent_strength: float = 1.0
     halr_joint_lambda: float = 0.2
     halr_joint_radius_ratio: float = 0.12
