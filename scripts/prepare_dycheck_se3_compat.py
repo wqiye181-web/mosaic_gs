@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
@@ -49,7 +50,14 @@ def prepare_scene(source: Path, destination: Path, downscale: int) -> dict:
     for image_path in train_images + test_images:
         _link(image_path, rgb_dir / image_path.name)
 
-    for depth_path in _files(source / "sensor_depth"):
+    for depth_path in sorted((source / "sensor_depth").glob("*.npz")):
+        destination_depth = depth_dir / f"{depth_path.stem}.npy"
+        if destination_depth.exists():
+            continue
+        with np.load(depth_path) as depth_data:
+            depth_key = "dep" if "dep" in depth_data.files else depth_data.files[0]
+            np.save(destination_depth, depth_data[depth_key].astype(np.float32))
+    for depth_path in sorted((source / "sensor_depth").glob("*.npy")):
         _link(depth_path, depth_dir / depth_path.name)
 
     train_ids = [path.stem for path in train_images]
