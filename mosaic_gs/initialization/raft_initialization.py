@@ -1,5 +1,7 @@
 from abc import abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import hashlib
+import json
 from pathlib import Path
 import shutil
 from typing import Literal, Type
@@ -23,6 +25,11 @@ from cotracker.utils.visualizer import Visualizer
 from cotracker.predictor import CoTrackerOnlinePredictor
 
 from mosaic_gs.initialization.file_initialization import BaseInitializationConfig, BaseInitialization
+from mosaic_gs.initialization.halr import (
+    HALR_VERSION,
+    params_from_config,
+    refine_halr,
+)
 from mosaic_gs.utils.visualization import visualize_flow_correspondences, visualize_flow, save_masks, visualize_new_masks, get_cotracker_vis_dir, visualize_epipolar_error, visualize_dynamic_regions, visualize_segmentation, visualize_bboxes
 
 from mosaic_gs.tracking.tracking import bootstapir_process_folder, cotracker_process_folder, visualize_tracks
@@ -356,6 +363,27 @@ class DepthInitializationConfig(BaseInitializationConfig):
     scene_disentanglement: bool = True
     motion_encoding: bool = True
 
+    # HALR keeps the original global rigidity path as its fallback and is
+    # disabled by default so the baseline remains byte-for-byte available.
+    use_halr: bool = False
+    halr_cache_dir: str = "halr_preprocess"
+    halr_rigid_inlier_threshold: float = 0.88
+    halr_rigid_residual_threshold: float = 0.035
+    halr_min_points: int = 15
+    halr_max_points: int = 2048
+    halr_max_parts: int = 4
+    halr_temporal_samples: int = 32
+    halr_sigma_quantile: float = 0.35
+    halr_epsilon_local: float = 0.02
+    halr_min_split_gain: float = 0.08
+    halr_parent_strength: float = 1.0
+    halr_joint_lambda: float = 0.2
+    halr_joint_radius_ratio: float = 0.12
+    halr_ransac_threshold_ratio: float = 0.015
+    halr_ransac_iters: int = 64
+    halr_seed: int = 0
+    should_reload_tracking: bool = False
+
 
 class DepthInitialization(BaseInitialization):
     """A class for extracting initial points from a file."""
@@ -380,6 +408,18 @@ class DepthInitialization(BaseInitialization):
         )
         self.disc_kernel[0, 0, torch.sqrt(x**2 + y**2) <= radius + 0.5] = 1
         self.disc_kernel = self.disc_kernel.cuda() / self.disc_kernel.sum()
+
+    def _halr_cache_signature(self) -> str:
+        payload = {
+            "version": HALR_VERSION,
+            "params": asdict(params_from_config(self.config)),
+            "poly_degree": self.config.poly_degree,
+            "fourier_degree": self.config.fourier_degree,
+            "motion_encoding": self.config.motion_encoding,
+            "scene_disentanglement": self.config.scene_disentanglement,
+        }
+        encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     
     def _downscale_masks(self, masks_by_obj: dict[int, np.ndarray]) -> np.ndarray:
@@ -493,8 +533,15 @@ class DepthInitialization(BaseInitialization):
         points_3d, uv, _ = _map_depth_to_world(first_frame.depth, first_frame.cam2world, first_frame.K) 
         return self._get_frame_points(points_3d, first_frame.rgb_img, {}, uv.astype(np.int64)), {}
 
-    def _create_training_subset(self, img_filenames: list[Path], depth_filenames: list[Path], cams: Cameras, data_dir: Path) -> list[Path]:
-        subset_dir = data_dir / "subset_training_images"
+    def _create_training_subset(
+        self,
+        img_filenames: list[Path],
+        depth_filenames: list[Path],
+        cams: Cameras,
+        data_dir: Path,
+        work_dir: Path | None = None,
+    ) -> list[Path]:
+        subset_dir = (data_dir if work_dir is None else work_dir) / "subset_training_images"
         subset_dir.mkdir(parents=True, exist_ok=True)
 
         subset_filenames: list[Path] = []
@@ -620,8 +667,18 @@ class DepthInitialization(BaseInitialization):
 
         return frames_subset, depth_subset, segmentation_subset
 
-    def _extract_initialization_points(self, frames_subset, depth_subset, segmentation_subset, cameras, data_dir):
-        tracking_data_path = data_dir / "tracking_data_10.npz"
+    def _extract_initialization_points(
+        self,
+        frames_subset,
+        depth_subset,
+        segmentation_subset,
+        cameras,
+        data_dir,
+        cache_root: Path | None = None,
+    ):
+        cache_root = data_dir if cache_root is None else cache_root
+        cache_root.mkdir(parents=True, exist_ok=True)
+        tracking_data_path = cache_root / "tracking_data_10.npz"
         tracking_func = bootstapir_process_folder if self.config.tracker_mode == "bootstapir" else cotracker_process_folder
         tracking_segmentation_masks = segmentation_subset
         if not self.config.scene_disentanglement:
@@ -630,23 +687,37 @@ class DepthInitialization(BaseInitialization):
         tracking_segmentation_masks[invalid_depths_mask] = 0  # Mark invalid depth
 
         start_time = time.time()
-        tracking_data = tracking_func(
-            frames_subset,
-            tracking_segmentation_masks,
-            self.config.num_dynamic_pts,
-            save_name=data_dir.stem,
-            device=self.config.device
-        )
+        if tracking_data_path.exists() and not self.config.should_reload_tracking:
+            with np.load(tracking_data_path) as cached_tracking:
+                tracking_data = {key: cached_tracking[key] for key in cached_tracking.files}
+            tracking_stage = "Tracking(cache)"
+        else:
+            tracking_data = tracking_func(
+                frames_subset,
+                tracking_segmentation_masks,
+                self.config.num_dynamic_pts,
+                save_name=data_dir.stem,
+                device=self.config.device
+            )
+            tracking_stage = "Tracking"
         
         with open(time_breakdown_file, 'a', newline='') as csvfile:
             csv_writer = csv.writer(csvfile)
-            csv_writer.writerow([data_dir.stem, 'Tracking', f"{(time.time() - start_time):.3f}"])
+            csv_writer.writerow([data_dir.stem, tracking_stage, f"{(time.time() - start_time):.3f}"])
 
-        np.savez_compressed(tracking_data_path, **tracking_data)
-        lapla_vis_dir = data_dir / "lapla_vis"
+        if tracking_stage == "Tracking":
+            np.savez_compressed(tracking_data_path, **tracking_data)
+        lapla_vis_dir = cache_root / "lapla_vis"
         lapla_vis_dir.mkdir(parents=True, exist_ok=True)
 
-        deformations, filtered_query_pts, filtered_segm_ids, filtered_tracks, skeleton = self._get_deformations(data_dir, tracking_data, cameras, depth_subset, segmentation_subset)
+        deformations, filtered_query_pts, filtered_segm_ids, filtered_tracks, skeleton = self._get_deformations(
+            data_dir,
+            tracking_data,
+            cameras,
+            depth_subset,
+            segmentation_subset,
+            artifact_dir=cache_root / "halr_gating" if self.config.use_halr else None,
+        )
         frame_num = 0
         all_static_dicts, all_dynamic_dicts = [], []
         frame_stride = 20 if frame_num > 50 else 2
@@ -743,48 +814,67 @@ class DepthInitialization(BaseInitialization):
 
     def get_init_points_new(self, img_filenames: list[Path], depth_filenames: list[Path], cams: Cameras, data_dir: Path, depth_unit_scale: float):
         downsampling_dir_name = img_filenames[0].parent.name
-
-        segmentation_dir = data_dir / "segmentation_new" / downsampling_dir_name
+        cache_root = (
+            data_dir / self.config.halr_cache_dir
+            if self.config.use_halr
+            else data_dir
+        )
+        cache_root.mkdir(parents=True, exist_ok=True)
+        segmentation_dir = cache_root / "segmentation_new" / downsampling_dir_name
         segmentation_filenames: list[str | None] = [None] * len(img_filenames)
-        static_dict_path = data_dir / "static_dict.pth"
-        dynamic_dict_path = data_dir / "dynamic_dict.pth"
+        static_dict_path = cache_root / "static_dict.pth"
+        dynamic_dict_path = cache_root / "dynamic_dict.pth"
+        halr_manifest_path = cache_root / "halr_manifest.json"
+        expected_halr_signature = (
+            self._halr_cache_signature() if self.config.use_halr else None
+        )
         
-        test_depth = data_dir / "test_depth"
+        test_depth = cache_root / "test_depth"
         test_depth.mkdir(parents=True, exist_ok=True)
-        for depth_file in depth_filenames:
-            depth = np.load(depth_file)
-            depth *= depth_unit_scale
-            min_depth = np.nanmin(depth)
-            max_depth = np.nanmax(depth)
-            depth_norm = (depth - min_depth) / (max_depth - min_depth + 1e-8)
-            depth_norm = np.clip(depth_norm, 0, 1) * 255
-            cv2.imwrite(test_depth / f"{depth_file.stem}.jpg", depth_norm)
+        if len(list(test_depth.glob("*.jpg"))) != len(depth_filenames):
+            for depth_file in depth_filenames:
+                depth = np.load(depth_file)
+                depth *= depth_unit_scale
+                min_depth = np.nanmin(depth)
+                max_depth = np.nanmax(depth)
+                depth_norm = (depth - min_depth) / (max_depth - min_depth + 1e-8)
+                depth_norm = np.clip(depth_norm, 0, 1) * 255
+                cv2.imwrite(test_depth / f"{depth_file.stem}.jpg", depth_norm)
 
-        if segmentation_dir.exists() and static_dict_path.exists() and dynamic_dict_path.exists() and not self.config.should_reload_masks:
-            segmentation_found = False
-            for seg_path in segmentation_dir.glob("*.npy"):
-                org_frame_num = int(str(seg_path.stem).split("_")[-1])
-                segmentation_filenames[org_frame_num] = str(seg_path)
-                segmentation_found = True
-
-            if segmentation_found:
-                print("Segmentation already extracted. Skipping initialization.")
-                return torch.load(static_dict_path), torch.load(dynamic_dict_path), segmentation_filenames
-
+        segmentation_found = False
         if segmentation_dir.exists():
-            shutil.rmtree(segmentation_dir.parent)
-        segmentation_dir.mkdir(parents=True, exist_ok=True)
-        subset_filenames, subset_depths, subset_cams = self._create_training_subset(img_filenames, depth_filenames, cams, data_dir)
-        
-        start_time = time.time()
-        frames_subset, depth_subset, segmentation_subset = self._extract_segmentation_info(subset_filenames, subset_depths, subset_cams, depth_unit_scale)
-        
-        with open(time_breakdown_file, 'a', newline='') as csvfile:
-            csv_writer = csv.writer(csvfile)
-            csv_writer.writerow([data_dir.stem, 'Segmentation', f"{(time.time() - start_time):.3f}"])
-            csv_writer.writerow([data_dir.stem, 'Num Items', segmentation_subset.max().item()])
+            for seg_path in sorted(segmentation_dir.glob("*.npy")):
+                try:
+                    org_frame_num = int(str(seg_path.stem).split("_")[-1])
+                except ValueError:
+                    continue
+                if 0 <= org_frame_num < len(segmentation_filenames):
+                    segmentation_filenames[org_frame_num] = str(seg_path)
+                    segmentation_found = True
 
-        shutil.rmtree(subset_filenames[0].parent)
+        halr_cache_valid = True
+        if self.config.use_halr and halr_manifest_path.exists():
+            try:
+                manifest = json.loads(halr_manifest_path.read_text(encoding="utf-8"))
+                halr_cache_valid = (
+                    manifest.get("signature") == expected_halr_signature
+                )
+            except (json.JSONDecodeError, OSError):
+                halr_cache_valid = False
+        elif self.config.use_halr:
+            halr_cache_valid = False
+
+        if (
+            segmentation_found
+            and static_dict_path.exists()
+            and dynamic_dict_path.exists()
+            and halr_cache_valid
+            and not self.config.should_reload_masks
+        ):
+            print("Segmentation already extracted. Skipping initialization.")
+            return torch.load(static_dict_path), torch.load(dynamic_dict_path), segmentation_filenames
+
+        segmentation_dir.mkdir(parents=True, exist_ok=True)
 
         frames, depths = [], []
         # extract frames and depths
@@ -796,31 +886,71 @@ class DepthInitialization(BaseInitialization):
         height, width = frames[0].shape[:2]
         # cmap = plt.get_cmap('tab20')
         segmentations: list[torch.Tensor] = [torch.ones((height, width), dtype=torch.int64, device=self.config.device) * -1] * len(img_filenames)
-        for frame_idx, filename in enumerate(subset_filenames):
-            segmentation_np = segmentation_subset[frame_idx].cpu().numpy()
-            # segmentation_np[(segmentation_np == 2)] = 0
-            seg_filename = segmentation_dir / f"{filename.stem}.npy"
-            np.save(seg_filename, segmentation_np)
+        if segmentation_found and not self.config.should_reload_masks:
+            for seg_filename in segmentation_filenames:
+                if seg_filename is None:
+                    continue
+                seg_path = Path(seg_filename)
+                org_frame_num = int(str(seg_path.stem).split("_")[-1])
+                segmentation_np = np.load(seg_path)
+                segmentations[org_frame_num] = torch.tensor(
+                    segmentation_np, dtype=torch.int64, device=self.config.device
+                )
+        else:
+            subset_filenames, subset_depths, subset_cams = self._create_training_subset(
+                img_filenames, depth_filenames, cams, data_dir, work_dir=cache_root
+            )
+            start_time = time.time()
+            frames_subset, depth_subset, segmentation_subset = self._extract_segmentation_info(
+                subset_filenames, subset_depths, subset_cams, depth_unit_scale
+            )
 
-            org_frame_num = int(str(filename.stem).split("_")[-1])
-            segmentation_filenames[org_frame_num] = str(seg_filename)
-            segmentations[org_frame_num] = segmentation_subset[frame_idx]
+            with open(time_breakdown_file, 'a', newline='') as csvfile:
+                csv_writer = csv.writer(csvfile)
+                csv_writer.writerow([data_dir.stem, 'Segmentation', f"{(time.time() - start_time):.3f}"])
+                csv_writer.writerow([data_dir.stem, 'Num Items', segmentation_subset.max().item()])
 
-            seg_filename_jpg = segmentation_dir / f"{filename.stem}.jpg"
-            # segmented_img_colored = cmap(segmentation_np)[..., :3]
-            # segmented_img_colored[segmentation_np == 0] = 0
-            # combined_mask = (segmented_img_colored * 255).astype(np.uint8)
-            combined_mask = (segmentation_np / segmentation_np.max() * 255).astype(np.uint8)
-            cv2.imwrite(str(seg_filename_jpg), combined_mask)
+            shutil.rmtree(subset_filenames[0].parent)
+            for frame_idx, filename in enumerate(subset_filenames):
+                segmentation_np = segmentation_subset[frame_idx].cpu().numpy()
+                seg_filename = segmentation_dir / f"{filename.stem}.npy"
+                np.save(seg_filename, segmentation_np)
+
+                org_frame_num = int(str(filename.stem).split("_")[-1])
+                segmentation_filenames[org_frame_num] = str(seg_filename)
+                segmentations[org_frame_num] = segmentation_subset[frame_idx]
+
+                seg_filename_jpg = segmentation_dir / f"{filename.stem}.jpg"
+                max_segmentation = max(int(segmentation_np.max()), 1)
+                combined_mask = (segmentation_np / max_segmentation * 255).astype(np.uint8)
+                cv2.imwrite(str(seg_filename_jpg), combined_mask)
 
         frames = torch.stack(frames, dim=0)
         depths = torch.stack(depths, dim=0)
         segmentations = torch.stack(segmentations, dim=0)
 
-        static_dict, dynamic_dict = self._extract_initialization_points(frames, depths, segmentations, cams, data_dir)
+        static_dict, dynamic_dict = self._extract_initialization_points(
+            frames,
+            depths,
+            segmentations,
+            cams,
+            data_dir,
+            cache_root=cache_root,
+        )
 
         torch.save(static_dict, static_dict_path)
         torch.save(dynamic_dict, dynamic_dict_path)
+        if self.config.use_halr:
+            halr_manifest_path.write_text(
+                json.dumps(
+                    {
+                        "version": HALR_VERSION,
+                        "signature": expected_halr_signature,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
 
         return static_dict, dynamic_dict, segmentation_filenames
     
@@ -829,7 +959,9 @@ class DepthInitialization(BaseInitialization):
         tracking_data: dict[str, np.ndarray], 
         cameras: list[Cameras], 
         depths: torch.Tensor, 
-        segmentation_masks: torch.Tensor):
+        segmentation_masks: torch.Tensor,
+        artifact_dir: Path | None = None,
+    ):
         device = self.config.device
         tracks = torch.tensor(tracking_data["tracks"]).to(device)
         visibles = torch.tensor(tracking_data["visibility"]).to(device)
@@ -859,7 +991,15 @@ class DepthInitialization(BaseInitialization):
         mask_not_in_unique = ~torch.isin(segmentation_ids_per_frame, unique_segm_ids) | (segmentation_ids_per_frame == 0)
         visibles = (mask_same_id | mask_not_in_unique) & visibles.bool()
 
-        deformations, skeleton, valid_tracks = self._add_skeleton(data_dir, tracks, cameras, depths, segmentation_ids, visibles)
+        deformations, skeleton, valid_tracks = self._add_skeleton(
+            data_dir,
+            tracks,
+            cameras,
+            depths,
+            segmentation_ids,
+            visibles,
+            artifact_dir=artifact_dir,
+        )
         return deformations, query_points[valid_tracks], segmentation_ids[valid_tracks], tracks[valid_tracks], skeleton
 
     def _add_skeleton(
@@ -869,7 +1009,8 @@ class DepthInitialization(BaseInitialization):
         cameras: Cameras, 
         depths: list[torch.Tensor], 
         segmentation_ids: torch.Tensor, 
-        visibility: torch.Tensor
+        visibility: torch.Tensor,
+        artifact_dir: Path | None = None,
     ):
         device = self.config.device
         skeleton = []
@@ -895,7 +1036,27 @@ class DepthInitialization(BaseInitialization):
         skeleton = torch.stack(skeleton, dim=1)[valid_tracks]
         visibility = visibility[valid_tracks]
         segmentation_ids = segmentation_ids[valid_tracks]
-        if self.config.apply_rigid_transforms:
+        if self.config.use_halr:
+            num_frames = tracks.shape[1]
+            frame_stride = max(
+                1, math.ceil(num_frames / self.config.num_subset_images)
+            )
+            skeleton, interp_visibility, halr_metadata = refine_halr(
+                skeleton,
+                visibility,
+                segmentation_ids,
+                frame_stride=frame_stride,
+                params=params_from_config(self.config),
+                artifact_dir=artifact_dir,
+            )
+            if artifact_dir is not None:
+                artifact_dir.mkdir(parents=True, exist_ok=True)
+                (artifact_dir / "halr_refinement.json").write_text(
+                    json.dumps(halr_metadata, indent=2),
+                    encoding="utf-8",
+                )
+            refinement_stage = "HALR"
+        elif self.config.apply_rigid_transforms:
             num_frames = tracks.shape[1]
             interp_visibility = visibility
             for obj_id in segmentation_ids.unique():
@@ -932,9 +1093,11 @@ class DepthInitialization(BaseInitialization):
                     backward_mask = prev_not_extracted_mask & interp_visibility[:, frame_num]
                     skeleton[backward_mask, frame_num - frame_stride] = (rotation @ skeleton[backward_mask, frame_num].T).T + translation
                     interp_visibility[backward_mask, frame_num - frame_stride] = 1
+            refinement_stage = "Kabsh&RANSAC"
         else:
             interp_visibility = visibility
             num_frames = tracks.shape[1]
+            refinement_stage = "NoRigidRefinement"
 
         poly_degree = self.config.poly_degree
         fourier_degree = min(self.config.fourier_degree, (num_frames - poly_degree - 2) // 2)
@@ -943,7 +1106,7 @@ class DepthInitialization(BaseInitialization):
 
         with open(time_breakdown_file, 'a', newline='') as csvfile:
             csv_writer = csv.writer(csvfile)
-            csv_writer.writerow([data_dir.stem, 'Kabsh&RANSAC', f"{(time.time() - start_time):.3f}"])
+            csv_writer.writerow([data_dir.stem, refinement_stage, f"{(time.time() - start_time):.3f}"])
 
         start_time = time.time()
         deformations = torch.zeros((skeleton.shape[0], 1 + poly_degree + fourier_degree * 2, 3), device=device)
@@ -1088,7 +1251,7 @@ class CoTrackerInitialization(DepthInitialization):
             video, pred_tracks, pred_visibility, query_frame=self.config.grid_query_frame
         )
         return []
-    
+
     def _get_optical_flow(self, curr_img: np.ndarray, next_img: np.ndarray) -> np.ndarray:
         pass
-    
+

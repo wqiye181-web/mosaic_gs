@@ -110,6 +110,17 @@ Run the reconstruction on the DyCheck dataset:
 ./scripts/ns_training.sh <DATA_DIR>/dycheck/ mosaic_gs_nv mosaic_gs/experiments/dycheck.txt
 ```
 
+Run the HALR variant (hierarchical adaptive local rigidity):
+
+```bash
+./scripts/ns_training.sh <DATA_DIR>/dycheck/ mosaic_gs_nv mosaic_gs/experiments/dycheck_halr.txt
+```
+
+The original global-rigid path remains the default. HALR caches segmentation,
+tracking, initialization dictionaries, and gate diagnostics in
+`<SCENE>/halr_preprocess/`; the gate labels and visualization are under
+`<SCENE>/halr_preprocess/halr_gating/`.
+
 Visual results and metrics are saved to the `results/` directory. Checkpoints and configs are saved to `outputs/`. To visualize a trained scene:
 
 ```bash
