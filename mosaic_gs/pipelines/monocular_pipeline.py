@@ -191,10 +191,18 @@ class MonocularPipeline(VanillaPipeline):
 
     @profiler.time_function
     def get_average_eval_image_metrics(
-        self, step: Optional[int] = None, path_by_output_name: dict[str, Path] | None = None, get_std: bool = False
+        self,
+        step: Optional[int] = None,
+        output_path: Optional[Path] = None,
+        path_by_output_name: dict[str, Path] | None = None,
+        get_std: bool = False,
     ):
         """Get the average metrics for evaluation images."""
         self.eval()
+        if output_path is not None:
+            output_path = Path(output_path)
+            output_path.mkdir(parents=True, exist_ok=True)
+            path_by_output_name = {"rendered_img": output_path}
         metrics_dict_list = []
         num_images = len(self.datamanager.evaluation_frame_indices)
         if path_by_output_name is not None:
